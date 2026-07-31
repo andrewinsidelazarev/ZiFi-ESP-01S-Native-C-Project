@@ -55,21 +55,24 @@ start
 		ei
  		ld b,60
  		call wait
- 		ld hl,int_main
-		ld (#beff),hl
+		; В оригинале int_main включался раньше очистки Text_page. Если прерывание
+		; попадало в это короткое окно, текстовый экран на один кадр показывал
+		; старое содержимое RAM — тот самый случайный мусор перед сообщениями.
+		di
  		call gfx_init
 		call set_text_colors
+		ld hl,int_main
+		ld (#beff),hl
+		ei
 		call load_ini
 		call init_zifi
 		ld a,(mouse_button)
 		cpl
 		and #f0
 		ld (wheel_old+1),a
-		; Часы синхронизируются, только если поле time: файла zifi.ini этого
-		; просит: значение none оставляет их в покое.
-		ld a,(update_rtc_sw+1)
-		or a
-		call nz,sync_clock
+		; Текущая дата нужна каталогу загрузок всегда. Поле time:none запрещает
+		; только запись RTC; запрос NTP и каталог ГГГГ-ММ-ДД остаются рабочими.
+		call sync_clock
 		call set_Textpage
 		ld hl,ready_message
 		ld b,1
@@ -134,17 +137,23 @@ sync_clock	ld hl,msg_time_query
 		call Net_GetTime
 		jr c,sync_clock_failed
 
-		; Разложить ГГГГММДДЧЧММСС так, как читает write_rtc; заодно первые
-		; десять символов дают имя каталога загрузок за сегодня.
+		; Разложить ГГГГММДДЧЧММСС так, как читает write_rtc. Имя каталога
+		; строится отдельно: RTC ждёт ДД_ММ_ГГГГ, а для алфавитной сортировки
+		; загрузок нужен порядок ГГГГ-ММ-ДД.
 		ld a,download_page
 		call set_page1
 		ld hl,ProtoBuf
 		ld de,get_buffer+4
 		call ntp_to_rtc_layout
-		ld hl,get_buffer+4
+		ld hl,ProtoBuf
 		ld de,DIR_date+1
-		ld bc,10
-		ldir
+		call ntp_to_download_dir
+
+		; time:none не мешает создать датированный каталог, но часы пользователя
+		; в этом режиме трогать нельзя.
+		ld a,(update_rtc_sw+1)
+		or a
+		jr z,sync_clock_directory_ready
 
 		; Смещение GMT прошивка уже применила: прибавить его второй раз
 		; значит увезти часы на две зоны.
@@ -155,6 +164,8 @@ sync_clock	ld hl,msg_time_query
 		ld hl,msg_time_set
 		ld b,1
 		call zifi_echo
+
+sync_clock_directory_ready
 		jp set_download_dir
 
 sync_clock_failed
@@ -165,7 +176,7 @@ sync_clock_failed
 		jp set_download_dir
 
 ; ГГГГММДДЧЧММСС (HL) -> ДД_ММ_ГГГГЧЧММ (DE): именно такой порядок разбирает
-; write_rtc, а первые десять символов совпадают с именем каталога «ДД_ММ_ГГГГ».
+; write_rtc. Формат каталога намеренно формируется другой процедурой ниже.
 ntp_to_rtc_layout
 		push hl
 		ld bc,6
@@ -197,6 +208,25 @@ ntp_to_rtc_layout
 		ldi
 		ldi			; ММ
 		ldi
+		ret
+
+; ГГГГММДДЧЧММСС (HL) -> ГГГГ-ММ-ДД,0 (DE). Год стоит первым, поэтому обычная
+; алфавитная сортировка каталогов одновременно является сортировкой по дате.
+ntp_to_download_dir
+		ld bc,4
+		ldir			; ГГГГ
+		ld a,"-"
+		ld (de),a
+		inc de
+		ld bc,2
+		ldir			; ММ
+		ld a,"-"
+		ld (de),a
+		inc de
+		ld bc,2
+		ldir			; ДД
+		xor a
+		ld (de),a
 		ret
 
 ; Флаг из поля time: файла zifi.ini: ноль — часы не трогать. Обращение идёт по
@@ -3797,7 +3827,7 @@ sd_exit		call on_int_dma
 
 
 //		db "Your"
-//		DB "00_00_0000" ; date
+//		DB "0000-00-00" ; date
 //		DB "0000"	; time
 
 write_rtc
@@ -3987,7 +4017,7 @@ DIR_zifi	DB #10
 		DB "zifi",0
 
 DIR_date		DB #10
-		DB "00_00_0000",0
+		DB "0000-00-00",0
 
 ;---------------------------------------
 CORE    EQU #2002

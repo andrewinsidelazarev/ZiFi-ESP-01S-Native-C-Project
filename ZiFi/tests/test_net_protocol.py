@@ -661,6 +661,56 @@ class РаботаПоAPIПрошивки(unittest.TestCase):
         код = self.код_порта()
         self.assertIn("CMD_NET_NTP", код)
 
+    def test_каталог_контента_имеет_сортируемое_имя_год_месяц_день(self):
+        код = только_код(КОРЕНЬ / "zifi.asm")
+
+        # Строка RTC остаётся в старом порядке, а имя каталога строится прямо
+        # из ответа NET_NTP ГГГГММДДЧЧММСС отдельной процедурой.
+        синхронизация = код[
+            код.index("sync_clock\tld hl,msg_time_query"):
+            код.index("sync_clock_failed\n\t\tcall set_Textpage")
+        ]
+        self.assertRegex(
+            синхронизация,
+            r"(?s)call ntp_to_rtc_layout.*ld hl,ProtoBuf\s+"
+            r"ld de,DIR_date\+1\s+call ntp_to_download_dir",
+        )
+        начало_запуска = код.index("\nstart\n")
+        запуск = код[начало_запуска:код.index("\nmain\n", начало_запуска)]
+        self.assertIn("call sync_clock", запуск)
+        self.assertNotIn("call nz,sync_clock", запуск)
+        self.assertRegex(
+            синхронизация,
+            r"(?s)call ntp_to_download_dir.*ld a,\(update_rtc_sw\+1\).*"
+            r"jr z,sync_clock_directory_ready.*call write_rtc.*"
+            r"sync_clock_directory_ready\s+jp set_download_dir",
+        )
+
+        начало = код.index("ntp_to_download_dir\n\t\tld bc,4")
+        конец = код.index("update_rtc_sw", начало)
+        преобразование = код[начало:конец]
+        self.assertRegex(
+            преобразование,
+            r'(?s)ld bc,4\s+ldir.*ld a,"-".*ld bc,2\s+ldir.*'
+            r'ld a,"-".*ld bc,2\s+ldir.*xor a\s+ld \(de\),a',
+        )
+        self.assertIn('DB "0000-00-00",0', код)
+        self.assertNotIn('DB "00_00_0000",0', код)
+
+    def test_текстовая_страница_очищается_до_включения_int_main(self):
+        код = только_код(КОРЕНЬ / "zifi.asm")
+        начало = код.index("call wait")
+        конец = код.index("call load_ini", начало)
+        запуск_терминала = код[начало:конец]
+
+        # Старый int_gfx_view продолжает показывать заставку, пока Text_page
+        # очищается. int_main становится видимым только после полной очистки.
+        self.assertRegex(
+            запуск_терминала,
+            r"(?s)call wait\s+di\s+call gfx_init\s+call set_text_colors\s+"
+            r"ld hl,int_main\s+ld \(#beff\),hl\s+ei",
+        )
+
     def test_нет_обращений_к_серверу_обновлений_оригинала(self):
         # На zifi.vtrd.in лежит оригинальная AT-версия zifi.spg. Её установка
         # затёрла бы порт программой, не работающей с этой прошивкой; оттуда же
