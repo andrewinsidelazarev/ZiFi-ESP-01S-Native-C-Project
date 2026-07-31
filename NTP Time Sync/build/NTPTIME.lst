@@ -1,0 +1,1228 @@
+# file opened: main.asm
+  1   0000              ; Синхронизация часов ZX Evolution по NTP через ZiFi.
+  2   0000              ;
+  3   0000              ; Плагин Wild Commander типа 1: запускается из меню и сразу отдаёт управление.
+  4   0000              ; Точное время у ESP уже есть — модуль сам ходит к серверам NTP и учитывает
+  5   0000              ; часовой пояс из zifi.ini, поэтому Z80 остаётся спросить строку, сравнить с
+  6   0000              ; часами Mr.Gluk и при расхождении их поправить.
+  7   0000              ;
+  8   0000              ; ВЫПОЛНЕНИЯ ПРИ СТАРТЕ WC ТИП 1 НЕ ДАЁТ. Это выяснено по загрузчику WC
+  9   0000              ; (WCVW.ASM, метка ALPL): при разборе секции [PLUGINS] в C кладётся 1, и строка
+ 10   0000              ; CP C: RET Z намеренно отсекает именно тип 1 — единственный, который доходит
+ 11   0000              ; до выполнения через CALL Z,RAJT. Плагины из wc.ini только регистрируются.
+ 12   0000              ; Автозапуск требует отдельной секции [AUTOEXEC] и второго прохода уже ПОСЛЕ
+ 13   0000              ; инициализации WC: во время разбора ini выполнять чужой код нельзя, он уводит
+ 14   0000              ; текущий поток и каталог, по которым WC сразу настраивает панели.
+ 15   0000              ;
+ 16   0000              ; Правило поведения: при ЛЮБОЙ неудаче — нет ZiFi, нет сети, не пришёл ответ,
+ 17   0000              ; ответ негодный — плагин молча выходит. Ему нечего показывать пользователю и
+ 18   0000              ; незачем задерживать работу, если синхронизировать нечего.
+ 19   0000
+ 20   0000                      DEVICE ZXSPECTRUM128
+ 21   0000                      INCLUDE "wc_api.inc"
+# file opened: C:\Users\�������������\Desktop\WC\ZiFi Micro Python\NTP Time Sync\..\Firmware\src/wc_api.inc
+  1+  0000              ; Минимальный набор API Wild Commander v1.01 для плагина ZiFi FTP.
+  2+  0000              ; Плагин вызывает общий диспетчер WC_API с номером функции в A. Ни один из этих
+  3+  0000              ; переходников не обращается к портам SD: файловая система остаётся под контролем
+  4+  0000              ; Wild Commander и его выбранного STREAM.
+  5+  0000
+  6+  0000              WC_API      equ #6006
+  7+  0000              WC_PAGE2    equ #6002
+  8+  0000              WC_PAGE3    equ #6003
+  9+  0000
+ 10+  0000              FN_MNGC_PL  equ #00                    ; отобразить страницу плагина в #C000
+ 11+  0000              FN_PRWOW    equ #01                    ; открыть окно и сохранить фон
+ 12+  0000              FN_RRESB    equ #02                    ; восстановить сохранённую область экрана
+ 13+  0000              FN_TXTPR    equ #0B                    ; вывести текст в окно
+ 14+  0000              FN_GEDPL    equ #0F                    ; получить параметры текущего дисплея
+ 15+  0000              FN_ESC      equ #17                    ; проверить клавишу Esc
+ 16+  0000              FN_LOAD512  equ #30                    ; прочитать сектор открытого файла
+ 17+  0000              FN_SAVE512  equ #31                    ; записать сектор открытого файла
+ 18+  0000              FN_STREAM   equ #39                    ; выбрать/создать файловый поток
+ 19+  0000              FN_ADIR     equ #38                    ; начать перечисление каталога
+ 20+  0000              FN_FINDNEXT equ #3A                    ; получить следующую запись каталога
+ 21+  0000              FN_FENTRY   equ #3B                    ; найти FAT-запись файла или каталога
+ 22+  0000              FN_GFILE    equ #3E                    ; открыть найденный файл
+ 23+  0000              FN_GDIR     equ #3F                    ; войти в найденный каталог
+ 24+  0000              FN_MKFILE   equ #48                    ; создать файл заданного размера
+ 25+  0000              FN_MKDIR    equ #49                    ; создать каталог
+ 26+  0000              FN_RENAME   equ #4A                    ; переименовать FAT-запись
+ 27+  0000              FN_DELETE   equ #4B                    ; удалить файл или пустой каталог
+ 28+  0000              FN_APPEND   equ #4C                    ; дописать 0..#4000 байт в конец найденного файла
+ 29+  0000              FN_MNG8_PL  equ #4F                    ; отобразить страницу плагина в #8000
+ 30+  0000              FN_INT_PL   equ #56                    ; режим взаимодействия плагина с интерфейсом WC
+ 31+  0000
+ 32+  0000              ; Специальные селекторы STREAM: CLONE копирует состояние активной панели только
+ 33+  0000              ; при старте, ROOT переводит уже созданный поток в корень его собственного тома.
+ 34+  0000              STREAM_CLONE equ #FE
+ 35+  0000              STREAM_ROOT  equ #FF
+ 36+  0000
+# file closed: C:\Users\�������������\Desktop\WC\ZiFi Micro Python\NTP Time Sync\..\Firmware\src/wc_api.inc
+ 22   0000
+ 23   0000              startCode:
+ 24   0000                      ORG #0000
+ 25   0000                      INCLUDE "wc_header.inc"
+# file opened: wc_header.inc
+  1+  0000              ; Заголовок .WMF для Wild Commander, формат #0A.
+  2+  0000              ; Плагину нужна одна страница: только код, буферов вне окна #8000 у него нет.
+  3+  0000              ; Заголовок физически занимает 512 байтов, код начинается с границы сектора.
+  4+  0000
+  5+  0000 00 00 00...          ds 16
+  6+  0010 57 69 6C 64          db "WildCommanderMDL"
+  6+  0014 43 6F 6D 6D
+  6+  0018 61 6E 64 65
+  6+  001C 72 4D 44 4C
+  7+  0020 0A                   db #0A
+  8+  0021 00                   db 0
+  9+  0022 01                   db 1                          ; всего страниц: только код
+ 10+  0023 00                   db 0                          ; страница 0 подключается по адресу #8000
+ 11+  0024
+ 12+  0024                      ; Первая пара описывает страницу 0: смещение и число 512-байтных секторов
+ 13+  0024                      ; кода с округлением вверх. Остальные пары зарезервированы форматом WMF.
+ 14+  0024 00 07                db 0,(mainEnd-mainStart+511)/512
+ 15+  0026 00 00                db 0,0
+ 16+  0028 00 00                db 0,0
+ 17+  002A 00 00                db 0,0
+ 18+  002C 00 00                db 0,0
+ 19+  002E 00 00                db 0,0
+ 20+  0030
+ 21+  0030 00 00 00...          ds 16
+ 22+  0040 00 00 00...          ds 32*3
+ 23+  00A0 00                   db 0
+ 24+  00A1 00 00 00 00          dd 0                          ; не привязан к выбранному файлу
+ 25+  00A5
+ 26+  00A5              .plugin_name
+ 27+  00A5 5A 69 46 69          db "ZiFi NTP Time Sync v0.1"
+ 27+  00A9 20 4E 54 50
+ 27+  00AD 20 54 69 6D
+ 27+  00B1 65 20 53 79
+ 27+  00B5 6E 63 20 76
+ 27+  00B9 30 2E 31
+ 28+  00BC 20 20 20...          ds 32-($-.plugin_name),' '
+ 29+  00C5                      ; Тип #06 — «выполнить один раз после инициализации Wild Commander».
+ 30+  00C5                      ; Этот тип поддерживает Wild Commander Improved; там же описано, как он
+ 31+  00C5                      ; обрабатывается. Плагин при таком типе не запускается вручную из меню:
+ 32+  00C5                      ; синхронизация часов нужна при старте, а не по требованию.
+ 33+  00C5 06                   db #06
+ 34+  00C6 00 00 00...          ds 6
+ 35+  00CC 00 00 00...          ds 32                         ; резерв заголовка
+ 36+  00EC
+# file closed: wc_header.inc
+ 26   00EC
+ 27   00EC 00 00 00...          ALIGN 512                         ; код начинается после сектора заголовка
+ 28   0200                      DISP #8000
+ 29   8000              mainStart:
+ 30   8000
+ 31   8000              ; Число попыток и пределы ожидания. Готовность ESP проверяется быстро: если
+ 32   8000              ; модуль не отвечает, ждать при каждой загрузке WC незачем.
+ 33   8000              NTP_PING_TRIES  equ 4
+ 34   8000              NTP_WAIT        equ 12000                 ; обычный ответ: ACK, READY
+ 35   8000              NTP_LONG_WAIT   equ 12000                 ; подключение к сети и запрос NTP
+ 36   8000
+ 37   8000              Start:
+ 38   8000 CD 1B 8B             call ZiFi_Init                    ; CF=1 — модуля нет
+ 39   8003 D8                   ret c
+ 40   8004
+ 41   8004                      ; Готовность прошивки: PING до первого READY.
+ 42   8004 06 04                ld b,NTP_PING_TRIES
+ 43   8006              .ping:
+ 44   8006 C5                   push bc
+ 45   8007 3E 04                ld a,CMD_PING
+ 46   8009 CD CF 84             call Proto_SendEmpty
+ 47   800C 3E F0                ld a,RESP_READY
+ 48   800E 11 E0 2E             ld de,NTP_WAIT
+ 49   8011 CD C9 85             call Proto_WaitCmd
+ 50   8014 C1                   pop bc
+ 51   8015 30 03                jr nc,.ready
+ 52   8017 10 ED                djnz .ping
+ 53   8019 C9                   ret
+ 54   801A
+ 55   801A              .ready:
+ 56   801A                      ; Wi-Fi поднимает ESP: отдаём zifi.ini целиком, разбор на MicroPython.
+ 57   801A                      ; Если модуль уже в сети, команда просто подтверждает адрес.
+ 58   801A CD 4F 81             call Config_Load                  ; CF=1 — файл не найден
+ 59   801D 38 4F                jr c,Finish
+ 60   801F 3E 03                ld a,CMD_WIFI_INI
+ 61   8021 21 7C 82             ld hl,IniBuffer
+ 62   8024 ED 4B 78 82          ld bc,(IniLength)
+ 63   8028 CD 7C 84             call Proto_Send
+ 64   802B 3E FE                ld a,RESP_ACK
+ 65   802D 11 E0 2E             ld de,NTP_WAIT
+ 66   8030 CD C9 85             call Proto_WaitCmd
+ 67   8033 38 39                jr c,Finish
+ 68   8035 3E 83                ld a,RESP_WIFI_INI
+ 69   8037 11 E0 2E             ld de,NTP_LONG_WAIT
+ 70   803A CD C9 85             call Proto_WaitCmd
+ 71   803D 38 2F                jr c,Finish
+ 72   803F 3A 1B 87             ld a,(ProtoBuf)
+ 73   8042 B7                   or a
+ 74   8043 28 29                jr z,Finish                       ; сеть не поднялась
+ 75   8045
+ 76   8045                      ; Запрос точного времени.
+ 77   8045 3E 22                ld a,CMD_NET_NTP
+ 78   8047 CD CF 84             call Proto_SendEmpty
+ 79   804A 3E FE                ld a,RESP_ACK
+ 80   804C 11 E0 2E             ld de,NTP_WAIT
+ 81   804F CD C9 85             call Proto_WaitCmd
+ 82   8052 38 1A                jr c,Finish
+ 83   8054 3E A2                ld a,RESP_NET_NTP
+ 84   8056 11 E0 2E             ld de,NTP_LONG_WAIT
+ 85   8059 CD C9 85             call Proto_WaitCmd
+ 86   805C 38 10                jr c,Finish
+ 87   805E
+ 88   805E CD 91 80             call Ntp_Parse                    ; CF=1 — ответ негодный
+ 89   8061 38 0B                jr c,Finish
+ 90   8063 CD 10 81             call Rtc_Read
+ 91   8066 CD C0 80             call Ntp_NeedUpdate               ; Z=1 — расхождение меньше минуты
+ 92   8069 28 03                jr z,Finish
+ 93   806B CD 29 81             call Rtc_Write
+ 94   806E                      ; Дальше идёт общий выход: файловое состояние надо вернуть в любом
+ 95   806E                      ; случае, независимо от того, потребовалась правка часов или нет.
+ 96   806E
+ 97   806E              ; Единственная точка выхода. Config_Load ищет zifi.ini по томам и оставляет
+ 98   806E              ; потоки там, где нашёл; вернуть их обязан тот, кто сдвинул. При запуске из
+ 99   806E              ; меню это незаметно — WC после возврата плагина сам перечитывает панели, — но
+100   806E              ; для автозапуска состояние достанется продолжающейся инициализации WC.
+101   806E              Finish:
+102   806E CD C1 81             call Config_RestoreRoot
+103   8071 C9                   ret
+104   8072
+105   8072                      INCLUDE "ntp.asm"
+# file opened: ntp.asm
+  1+  8072              ; Разбор ответа ESP и решение, надо ли трогать часы.
+  2+  8072              ;
+  3+  8072              ; ESP отдаёт время строкой из 14 цифр ГГГГММДДЧЧММСС, уже с поправкой на
+  4+  8072              ; часовой пояс из поля time: файла zifi.ini — пересчитывать ничего не нужно.
+  5+  8072              ; Строка из одних нулей означает, что время получить не удалось.
+  6+  8072
+  7+  8072              NTP_ANSWER_LEN  equ 14
+  8+  8072
+  9+  8072              ; Перевести пару ASCII-цифр по (HL) в один байт BCD.
+ 10+  8072              ; Выход: A — значение, HL сдвинут на два символа, CF=1 если символы не цифры.
+ 11+  8072              ; Приём взят из write_rtc самого ZiFi (процедура code_time_rtc).
+ 12+  8072              Ntp_PairToBcd:
+ 13+  8072 7E                   ld a,(hl)
+ 14+  8073 CD 8A 80             call Ntp_CheckDigit
+ 15+  8076 D8                   ret c
+ 16+  8077 E6 0F                and #0F
+ 17+  8079 07                   rlca
+ 18+  807A 07                   rlca
+ 19+  807B 07                   rlca
+ 20+  807C 07                   rlca
+ 21+  807D 5F                   ld e,a
+ 22+  807E 23                   inc hl
+ 23+  807F 7E                   ld a,(hl)
+ 24+  8080 CD 8A 80             call Ntp_CheckDigit
+ 25+  8083 D8                   ret c
+ 26+  8084 E6 0F                and #0F
+ 27+  8086 B3                   or e
+ 28+  8087 23                   inc hl
+ 29+  8088 B7                   or a                            ; CF=0: разбор удался
+ 30+  8089 C9                   ret
+ 31+  808A
+ 32+  808A              ; CF=1, если A не является ASCII-цифрой.
+ 33+  808A              Ntp_CheckDigit:
+ 34+  808A FE 30                cp '0'
+ 35+  808C D8                   ret c
+ 36+  808D FE 3A                cp '9'+1
+ 37+  808F 3F                   ccf
+ 38+  8090 C9                   ret
+ 39+  8091
+ 40+  8091              ; Разобрать ответ в ProtoBuf в NtpTime.
+ 41+  8091              ; Выход: CF=1 — ответ негодный (не та длина, не цифры либо все нули).
+ 42+  8091              Ntp_Parse:
+ 43+  8091 2A 10 86             ld hl,(ProtoRxLen)
+ 44+  8094 11 0E 00             ld de,NTP_ANSWER_LEN
+ 45+  8097 B7                   or a
+ 46+  8098 ED 52                sbc hl,de
+ 47+  809A 20 20                jr nz,.bad
+ 48+  809C
+ 49+  809C                      ; Год приходит четырьмя цифрами, часам нужны две младшие.
+ 50+  809C 21 1D 87             ld hl,ProtoBuf+2
+ 51+  809F 11 D1 80             ld de,NtpTime
+ 52+  80A2 06 06                ld b,RTC_FIELDS
+ 53+  80A4              .loop:
+ 54+  80A4 C5                   push bc
+ 55+  80A5 D5                   push de
+ 56+  80A6 CD 72 80             call Ntp_PairToBcd
+ 57+  80A9 D1                   pop de
+ 58+  80AA C1                   pop bc
+ 59+  80AB D8                   ret c
+ 60+  80AC 12                   ld (de),a
+ 61+  80AD 13                   inc de
+ 62+  80AE 10 F4                djnz .loop
+ 63+  80B0
+ 64+  80B0                      ; Все нули — признак неудачи на стороне ESP.
+ 65+  80B0 21 D1 80             ld hl,NtpTime
+ 66+  80B3 06 06                ld b,RTC_FIELDS
+ 67+  80B5              .zero:
+ 68+  80B5 7E                   ld a,(hl)
+ 69+  80B6 B7                   or a
+ 70+  80B7 20 05                jr nz,.good
+ 71+  80B9 23                   inc hl
+ 72+  80BA 10 F9                djnz .zero
+ 73+  80BC              .bad:
+ 74+  80BC 37                   scf
+ 75+  80BD C9                   ret
+ 76+  80BE              .good:
+ 77+  80BE B7                   or a
+ 78+  80BF C9                   ret
+ 79+  80C0
+ 80+  80C0              ; Сравнить часы с полученным временем по полям до минут включительно.
+ 81+  80C0              ; Секунды намеренно не сравниваем: расхождение внутри одной минуты часы не
+ 82+  80C0              ; правит. Если отличается любое поле от года до минут, разница составляет не
+ 83+  80C0              ; менее минуты — тогда время записывается.
+ 84+  80C0              ; Выход: Z=1 — правка не нужна.
+ 85+  80C0              Ntp_NeedUpdate:
+ 86+  80C0 21 D1 80             ld hl,NtpTime
+ 87+  80C3 11 49 81             ld de,RtcTime
+ 88+  80C6 06 05                ld b,RTC_FIELDS-1               ; без секунд
+ 89+  80C8              .loop:
+ 90+  80C8 1A                   ld a,(de)
+ 91+  80C9 BE                   cp (hl)
+ 92+  80CA C0                   ret nz
+ 93+  80CB 23                   inc hl
+ 94+  80CC 13                   inc de
+ 95+  80CD 10 F9                djnz .loop
+ 96+  80CF AF                   xor a                           ; Z=1: часы уже верны
+ 97+  80D0 C9                   ret
+ 98+  80D1
+ 99+  80D1              NtpTime:
+100+  80D1 00 00 00...          ds RTC_FIELDS                   ; год, месяц, число, часы, минуты, секунды
+101+  80D7
+# file closed: ntp.asm
+106   80D7                      INCLUDE "rtc.asm"
+# file opened: rtc.asm
+  1+  80D7              ; Часы реального времени Mr.Gluk (Z-контроллер ZX Evolution).
+  2+  80D7              ;
+  3+  80D7              ; #EFF7 — не «порт часов», а вентиль всего Z-контроллера: на том же чипе висит
+  4+  80D7              ; и RTC, и FIFO PS/2-клавиатуры. Доступ открывается записью #80, закрывается
+  5+  80D7              ; #00. Пока вентиль закрыт, IN #BFF7 отдаёт #FF.
+  6+  80D7              ;
+  7+  80D7              ; ВАЖНО: закрывать вентиль внутри Wild Commander НЕЛЬЗЯ. WC читает
+  8+  80D7              ; PC-клавиатуру через тот же Mr.Gluk, и после #EFF7 <- #00 он перестаёт
+  9+  80D7              ; получать нажатия — с виду зависает. Плагин оставляет вентиль открытым, как
+ 10+  80D7              ; это делает SETime; закрывает его только самостоятельная программа вроде
+ 11+  80D7              ; самого ZiFi, которая распоряжается портом целиком.
+ 12+  80D7              ;
+ 13+  80D7              ; Значения регистров — BCD. Регистр #0B на время доступа переводится в режим
+ 14+  80D7              ; SET (#82), после записи возвращается в рабочий (#02).
+ 15+  80D7
+ 16+  80D7              RTC_GATE        equ #EFF7               ; вентиль Z-контроллера: #80 открыть, #00 закрыть
+ 17+  80D7              RTC_ADDR        equ #DFF7               ; выбор регистра
+ 18+  80D7              RTC_DATA        equ #BFF7               ; данные выбранного регистра
+ 19+  80D7
+ 20+  80D7              RTC_REG_SECONDS equ #00
+ 21+  80D7              RTC_REG_MINUTES equ #02
+ 22+  80D7              RTC_REG_HOURS   equ #04
+ 23+  80D7              RTC_REG_DATE    equ #07
+ 24+  80D7              RTC_REG_MONTH   equ #08
+ 25+  80D7              RTC_REG_YEAR    equ #09
+ 26+  80D7              RTC_REG_B       equ #0B                 ; режим: #82 — правка, #02 — рабочий
+ 27+  80D7
+ 28+  80D7              ; Открыть вентиль и перевести часы в режим правки.
+ 29+  80D7              Rtc_Begin:
+ 30+  80D7 01 F7 EF             ld bc,RTC_GATE
+ 31+  80DA 3E 80                ld a,#80
+ 32+  80DC ED 79                out (c),a
+ 33+  80DE 3E 0B                ld a,RTC_REG_B
+ 34+  80E0 06 DF                ld b,high RTC_ADDR
+ 35+  80E2 ED 79                out (c),a
+ 36+  80E4 3E 82                ld a,#82
+ 37+  80E6 06 BF                ld b,high RTC_DATA
+ 38+  80E8 ED 79                out (c),a
+ 39+  80EA C9                   ret
+ 40+  80EB
+ 41+  80EB              ; Вернуть часам рабочий режим. Вентиль НЕ закрываем — см. пояснение ниже.
+ 42+  80EB              Rtc_End:
+ 43+  80EB 01 F7 DF             ld bc,RTC_ADDR
+ 44+  80EE 3E 0B                ld a,RTC_REG_B
+ 45+  80F0 ED 79                out (c),a
+ 46+  80F2 3E 02                ld a,#02
+ 47+  80F4 06 BF                ld b,high RTC_DATA
+ 48+  80F6 ED 79                out (c),a
+ 49+  80F8                      ; Записи #EFF7 <- #00 здесь намеренно нет, хотя write_rtc в самом ZiFi
+ 50+  80F8                      ; вентиль закрывает. ZiFi — отдельная программа и распоряжается портом
+ 51+  80F8                      ; целиком, а мы работаем внутри Wild Commander, который читает
+ 52+  80F8                      ; PC-клавиатуру через тот же Mr.Gluk. Закрытый вентиль лишает его ввода
+ 53+  80F8                      ; (IN #BFF7 отдаёт #FF), и WC выглядит зависшим: время записано, а
+ 54+  80F8                      ; клавиши не доходят. Проверено на железе. Ровно по этой причине в
+ 55+  80F8                      ; исходниках SETime такая же строка оставлена закомментированной.
+ 56+  80F8 C9                   ret
+ 57+  80F9
+ 58+  80F9              ; Прочитать регистр A. Выход: A — значение BCD.
+ 59+  80F9              Rtc_ReadReg:
+ 60+  80F9 01 F7 DF             ld bc,RTC_ADDR
+ 61+  80FC ED 79                out (c),a
+ 62+  80FE 06 BF                ld b,high RTC_DATA
+ 63+  8100 ED 78                in a,(c)
+ 64+  8102 C9                   ret
+ 65+  8103
+ 66+  8103              ; Записать в регистр C значение A.
+ 67+  8103              Rtc_WriteReg:
+ 68+  8103 F5                   push af
+ 69+  8104 79                   ld a,c
+ 70+  8105 01 F7 DF             ld bc,RTC_ADDR
+ 71+  8108 ED 79                out (c),a
+ 72+  810A F1                   pop af
+ 73+  810B 06 BF                ld b,high RTC_DATA
+ 74+  810D ED 79                out (c),a
+ 75+  810F C9                   ret
+ 76+  8110
+ 77+  8110              ; Снять текущее время часов в RtcTime (BCD, порядок как в NtpTime).
+ 78+  8110              Rtc_Read:
+ 79+  8110 CD D7 80             call Rtc_Begin
+ 80+  8113 21 49 81             ld hl,RtcTime
+ 81+  8116 11 43 81             ld de,RtcRegs
+ 82+  8119 06 06                ld b,RTC_FIELDS
+ 83+  811B              .loop:
+ 84+  811B C5                   push bc
+ 85+  811C 1A                   ld a,(de)
+ 86+  811D CD F9 80             call Rtc_ReadReg
+ 87+  8120 77                   ld (hl),a
+ 88+  8121 23                   inc hl
+ 89+  8122 13                   inc de
+ 90+  8123 C1                   pop bc
+ 91+  8124 10 F5                djnz .loop
+ 92+  8126 C3 EB 80             jp Rtc_End
+ 93+  8129
+ 94+  8129              ; Записать в часы время из NtpTime.
+ 95+  8129              Rtc_Write:
+ 96+  8129 CD D7 80             call Rtc_Begin
+ 97+  812C 21 D1 80             ld hl,NtpTime
+ 98+  812F 11 43 81             ld de,RtcRegs
+ 99+  8132 06 06                ld b,RTC_FIELDS
+100+  8134              .loop:
+101+  8134 C5                   push bc
+102+  8135 1A                   ld a,(de)
+103+  8136 4F                   ld c,a
+104+  8137 7E                   ld a,(hl)
+105+  8138 CD 03 81             call Rtc_WriteReg
+106+  813B 23                   inc hl
+107+  813C 13                   inc de
+108+  813D C1                   pop bc
+109+  813E 10 F4                djnz .loop
+110+  8140 C3 EB 80             jp Rtc_End
+111+  8143
+112+  8143              ; Порядок полей одинаков для чтения, записи и сравнения.
+113+  8143              RtcRegs:
+114+  8143 09                   db RTC_REG_YEAR
+115+  8144 08                   db RTC_REG_MONTH
+116+  8145 07                   db RTC_REG_DATE
+117+  8146 04                   db RTC_REG_HOURS
+118+  8147 02                   db RTC_REG_MINUTES
+119+  8148 00                   db RTC_REG_SECONDS
+120+  8149              RTC_FIELDS equ $ - RtcRegs
+121+  8149
+122+  8149              RtcTime:
+123+  8149 00 00 00...          ds RTC_FIELDS                   ; год, месяц, число, часы, минуты, секунды
+124+  814F
+# file closed: rtc.asm
+107   814F                      INCLUDE "config.asm"
+# file opened: C:\Users\�������������\Desktop\WC\ZiFi Micro Python\NTP Time Sync\..\Firmware\src/config.asm
+  1+  814F              ; Чтение /zifi/zifi.ini через файловый поток FAT из Wild Commander.
+  2+  814F              ; Обязательные ключи сохраняют формат существующих приложений ZiFi:
+  3+  814F              ;   пример имени сети: SSID: ...
+  4+  814F              ;   пример пароля: password: ...
+  5+  814F              ; FTP-параметров в INI нет: сервер всегда использует порт 21 и вход zx/zx.
+  6+  814F              ;
+  7+  814F              ; Wild Commander читает FAT через состояние выбранного STREAM. Поток 0 служит
+  8+  814F              ; текущим каталогом FTP, поток 1 — независимой опорой выбранного тома. Поиск INI
+  9+  814F              ; перебирает допустимые SD-устройства, а после успеха переводит оба потока в их
+ 10+  814F              ; корень. Это важно: прямого доступа к портам SD в плагине нет.
+ 11+  814F
+ 12+  814F              CONFIG_SECTOR_SIZE equ 512
+ 13+  814F
+ 14+  814F              ; Найти, прочитать и разобрать конфигурацию. Читается один сектор: значение
+ 15+  814F              ; каждого параметра обязано начаться до байта 511. Выход: CF=0 — настройки и
+ 16+  814F              ; CmdCwjap готовы; CF=1 — ConfigError содержит этап ошибки 1..5.
+ 17+  814F              Config_Load:
+ 18+  814F CD C9 81             call Config_Defaults
+ 19+  8152
+ 20+  8152                      ; STREAM #FE разрешено вызывать только для начального клонирования
+ 21+  8152                      ; активной панели. Повторный вызов вернул бы нас из корня в каталог панели.
+ 22+  8152 16 FE                ld d,STREAM_CLONE
+ 23+  8154 CD 00 8C             call WC_STREAM
+ 24+  8157
+ 25+  8157                      ; Сначала проверить SD активной панели, затем SD1 и SD2 Z-Controller.
+ 26+  8157                      ; Корень FTP останется на томе с найденным INI.
+ 27+  8157 CD DA 81             call Config_TryActiveSd
+ 28+  815A 30 1F                jr nc,.file_open
+ 29+  815C 06 00                ld b,0                         ; SD1 Z-Controller в интерфейсе STREAM
+ 30+  815E CD EF 81             call Config_TryDevice
+ 31+  8161 30 18                jr nc,.file_open
+ 32+  8163 06 06                ld b,6                         ; SD2 Z-Controller в интерфейсе STREAM
+ 33+  8165 CD EF 81             call Config_TryDevice
+ 34+  8168 30 11                jr nc,.file_open
+ 35+  816A
+ 36+  816A 3A 73 82             ld a,(ConfigHaveRoot)
+ 37+  816D B7                   or a
+ 38+  816E CA AD 81             jp z,.stream_error
+ 39+  8171 3A 74 82             ld a,(ConfigDirSeen)
+ 40+  8174 B7                   or a
+ 41+  8175 CA B1 81             jp z,.directory_error
+ 42+  8178 C3 B5 81             jp .file_error
+ 43+  817B
+ 44+  817B              .file_open:
+ 45+  817B                      ; Размер WC_FENTRY приходит как DE:HL. Для парсера достаточно не более
+ 46+  817B                      ; 511 байтов: последний байт сектора резервируется под завершающий ноль.
+ 47+  817B 7A                   ld a,d
+ 48+  817C B3                   or e
+ 49+  817D 20 0A                jr nz,.limit_ini
+ 50+  817F 7C                   ld a,h
+ 51+  8180 FE 02                cp 2
+ 52+  8182 30 05                jr nc,.limit_ini
+ 53+  8184 22 78 82             ld (IniLength),hl
+ 54+  8187 18 06                jr .length_ready
+ 55+  8189              .limit_ini:
+ 56+  8189 21 FF 01             ld hl,CONFIG_SECTOR_SIZE-1
+ 57+  818C 22 78 82             ld (IniLength),hl
+ 58+  818F              .length_ready:
+ 59+  818F CD 0A 8C             call WC_GFILE
+ 60+  8192 21 7C 82             ld hl,IniBuffer
+ 61+  8195 06 01                ld b,1
+ 62+  8197 CD 14 8C             call WC_LOAD512
+ 63+  819A ED 5B 78 82          ld de,(IniLength)
+ 64+  819E 21 7C 82             ld hl,IniBuffer
+ 65+  81A1 19                   add hl,de
+ 66+  81A2 AF                   xor a
+ 67+  81A3 77                   ld (hl),a
+ 68+  81A4
+ 69+  81A4                      ; Тело zifi.ini прочитано целиком в IniBuffer; разбор SSID/пароля/времени
+ 70+  81A4                      ; выполняет ESP. Плагин файл не интерпретирует — только отдаёт как есть.
+ 71+  81A4 AF                   xor a
+ 72+  81A5 32 77 82             ld (ConfigError),a
+ 73+  81A8 CD C1 81             call Config_RestoreRoot
+ 74+  81AB B7                   or a
+ 75+  81AC C9                   ret
+ 76+  81AD
+ 77+  81AD              .stream_error:
+ 78+  81AD 3E 01                ld a,1
+ 79+  81AF 18 08                jr .fail
+ 80+  81B1              .directory_error:
+ 81+  81B1 3E 02                ld a,2
+ 82+  81B3 18 04                jr .fail
+ 83+  81B5              .file_error:
+ 84+  81B5 3E 03                ld a,3
+ 85+  81B7 18 00                jr .fail
+ 86+  81B9              .fail:
+ 87+  81B9 32 77 82             ld (ConfigError),a
+ 88+  81BC CD C1 81             call Config_RestoreRoot
+ 89+  81BF 37                   scf
+ 90+  81C0 C9                   ret
+ 91+  81C1
+ 92+  81C1              ; После любой попытки поиска вернуть рабочие потоки в корень найденного тома.
+ 93+  81C1              Config_RestoreRoot:
+ 94+  81C1 3A 73 82             ld a,(ConfigHaveRoot)
+ 95+  81C4 B7                   or a
+ 96+  81C5 C8                   ret z
+ 97+  81C6 C3 0F 82             jp Config_RootBothStreams
+ 98+  81C9
+ 99+  81C9              ; Установить фиксированные параметры FTP и очистить строки Wi-Fi.
+100+  81C9              Config_Defaults:
+101+  81C9 AF                   xor a
+102+  81CA 32 73 82             ld (ConfigHaveRoot),a
+103+  81CD 32 74 82             ld (ConfigDirSeen),a
+104+  81D0 32 77 82             ld (ConfigError),a
+105+  81D3 21 15 00             ld hl,21
+106+  81D6 22 7A 82             ld (FtpPort),hl
+107+  81D9 C9                   ret
+108+  81DA
+109+  81DA              ; Клонировать активную SD-панель Wild Commander. Номера 1, 2 и 6 обозначают
+110+  81DA              ; соответственно SD1 Z-Controller, SD NeoGS и SD2 Z-Controller.
+111+  81DA              Config_TryActiveSd:
+112+  81DA 3A 75 82             ld a,(ConfigPanelDevice)
+113+  81DD FE 01                cp 1
+114+  81DF 28 08                jr z,.accepted
+115+  81E1 FE 02                cp 2
+116+  81E3 28 04                jr z,.accepted
+117+  81E5 FE 06                cp 6
+118+  81E7 20 68                jr nz,Config_TryFailed
+119+  81E9              .accepted:
+120+  81E9 CD 0F 82             call Config_RootBothStreams
+121+  81EC C3 32 82             jp Config_OpenOnRoot
+122+  81EF
+123+  81EF              ; B — номер устройства интерфейса STREAM, раздел C в WC не используется.
+124+  81EF              Config_TryDevice:
+125+  81EF 78                   ld a,b
+126+  81F0 32 76 82             ld (ConfigTryDevice),a
+127+  81F3 0E 00                ld c,0
+128+  81F5 16 00                ld d,0
+129+  81F7 CD 00 8C             call WC_STREAM
+130+  81FA 20 55                jr nz,Config_TryFailed
+131+  81FC 3A 76 82             ld a,(ConfigTryDevice)
+132+  81FF 47                   ld b,a
+133+  8200 0E 00                ld c,0
+134+  8202 16 01                ld d,1
+135+  8204 CD 00 8C             call WC_STREAM
+136+  8207 20 48                jr nz,Config_TryFailed
+137+  8209 CD 0F 82             call Config_RootBothStreams
+138+  820C C3 32 82             jp Config_OpenOnRoot
+139+  820F
+140+  820F              ; Установить корень отдельно в обоих рабочих потоках. STREAM #FE здесь
+141+  820F              ; вызывать нельзя: он снова склонировал бы исходный каталог активной панели.
+142+  820F              Config_RootBothStreams:
+143+  820F 16 00                ld d,0
+144+  8211 01 FF FF             ld bc,#FFFF
+145+  8214 CD 00 8C             call WC_STREAM
+146+  8217 16 FF                ld d,STREAM_ROOT
+147+  8219 CD 00 8C             call WC_STREAM
+148+  821C 16 01                ld d,1
+149+  821E 01 FF FF             ld bc,#FFFF
+150+  8221 CD 00 8C             call WC_STREAM
+151+  8224 16 FF                ld d,STREAM_ROOT
+152+  8226 CD 00 8C             call WC_STREAM
+153+  8229 16 00                ld d,0
+154+  822B 01 FF FF             ld bc,#FFFF
+155+  822E CD 00 8C             call WC_STREAM
+156+  8231 C9                   ret
+157+  8232
+158+  8232              ; В текущем корне найти каталог zifi (флаг #10), войти в него и найти обычный
+159+  8232              ; файл zifi.ini (флаг #00). Успех WC_FENTRY обозначается NZ.
+160+  8232              Config_OpenOnRoot:
+161+  8232 3E 01                ld a,1
+162+  8234 32 73 82             ld (ConfigHaveRoot),a
+163+  8237
+164+  8237 21 63 82             ld hl,ConfigDirEntry
+165+  823A CD 05 8C             call WC_FENTRY
+166+  823D 28 12                jr z,Config_TryFailed
+167+  823F 3E 01                ld a,1
+168+  8241 32 74 82             ld (ConfigDirSeen),a
+169+  8244 CD 0F 8C             call WC_GDIR
+170+  8247 21 69 82             ld hl,ConfigFileEntry
+171+  824A CD 05 8C             call WC_FENTRY
+172+  824D 28 02                jr z,Config_TryFailed
+173+  824F B7                   or a
+174+  8250 C9                   ret
+175+  8251
+176+  8251              Config_TryFailed:
+177+  8251 37                   scf
+178+  8252 C9                   ret
+179+  8253
+180+  8253              ; DE — ключ вместе с двоеточием. Поиск идёт только с начала непустого участка
+181+  8253              ; каждой строки, ASCII-регистр букв игнорируется. Разделителями строк считаются
+182+  8253              ; CR, LF и CRLF — старые ZiFi-файлы встречаются во всех трёх вариантах.
+183+  8253              ; Выход: CF=1 и HL указывает на значение после горизонтальных пробелов;
+184+  8253              ; CF=0 — ключ не найден.
+185+  8253              CopyZ:
+186+  8253 7E                   ld a,(hl)
+187+  8254 12                   ld (de),a
+188+  8255 23                   inc hl
+189+  8256 13                   inc de
+190+  8257 B7                   or a
+191+  8258 20 F9                jr nz,CopyZ
+192+  825A C9                   ret
+193+  825B
+194+  825B              ; Копировать строку HL -> DE без нуля; DE остаётся на первом свободном байте.
+195+  825B              CopyZNoTerm:
+196+  825B 7E                   ld a,(hl)
+197+  825C B7                   or a
+198+  825D C8                   ret z
+199+  825E 12                   ld (de),a
+200+  825F 23                   inc hl
+201+  8260 13                   inc de
+202+  8261 18 F8                jr CopyZNoTerm
+203+  8263
+204+  8263              ; FAT-записи, имена INI-ключей и префиксы AT-команды подключения.
+205+  8263 10 7A 69 66  ConfigDirEntry:       db #10,"zifi",0
+205+  8267 69 00
+206+  8269 00 7A 69 66  ConfigFileEntry:      db #00,"zifi.ini",0
+206+  826D 69 2E 69 6E
+206+  8271 69 00
+207+  8273 00           ConfigHaveRoot:       db 0
+208+  8274 00           ConfigDirSeen:        db 0
+209+  8275 00           ConfigPanelDevice:    db 0
+210+  8276 00           ConfigTryDevice:      db 0
+211+  8277 00           ConfigError:          db 0
+212+  8278 00 00        IniLength:            dw 0
+213+  827A 15 00        FtpPort:              dw 21
+214+  827C 00 00 00...  IniBuffer:            ds CONFIG_SECTOR_SIZE
+215+  847C
+# file closed: C:\Users\�������������\Desktop\WC\ZiFi Micro Python\NTP Time Sync\..\Firmware\src/config.asm
+108   847C                      INCLUDE "proto.asm"
+# file opened: C:\Users\�������������\Desktop\WC\ZiFi Micro Python\NTP Time Sync\..\Firmware\src/proto.asm
+  1+  847C              ; Двоичный обмен с ESP (MicroPython) вместо текстовых AT-команд.
+  2+  847C              ;
+  3+  847C              ; Формат пакета одинаков в обе стороны:
+  4+  847C              ;   [SYNC=#5A][CMD][LEN_L][LEN_H][DATA…][CSUM]  — поля пакета по порядку
+  5+  847C              ;   CSUM = XOR байта CMD со всеми последующими байтами (LEN_L, LEN_H, DATA).
+  6+  847C              ;
+  7+  847C              ; Почему так, а не AT: разбор асинхронного текста ESP ("+IPD,…", "<id>,CONNECT",
+  8+  847C              ; "CLOSED", приглашение '>') на Z80 — источник постоянных ошибок и зависаний.
+  9+  847C              ; Здесь длина известна заранее, двоичные данные не нуждаются в экранировании, а
+ 10+  847C              ; CR/LF и нули внутри payload безопасны сами по себе.
+ 11+  847C              ;
+ 12+  847C              ; ESP не пишет в линию по своей инициативе: он либо отвечает на наш пакет, либо
+ 13+  847C              ; присылает файловый запрос, когда обслуживает FTP-клиента.
+ 14+  847C
+ 15+  847C              PROTO_SYNC      equ #5A
+ 16+  847C              PROTO_MAX       equ 1024                ; предел payload, как и на стороне ESP
+ 17+  847C
+ 18+  847C              CMD_ECHO        equ #00
+ 19+  847C              CMD_WIFI_INI    equ #03                 ; отдать zifi.ini целиком, разбирает ESP
+ 20+  847C              CMD_PING        equ #04
+ 21+  847C              CMD_GET_STEP    equ #05
+ 22+  847C              CMD_FTP_START   equ #06
+ 23+  847C              CMD_FTP_STOP    equ #07
+ 24+  847C              CMD_UPDATE_START equ #08
+ 25+  847C              CMD_UPDATE_STOP equ #09
+ 26+  847C              CMD_SYS_RESET   equ #0F
+ 27+  847C              CMD_SYS_INFO    equ #02
+ 28+  847C              CMD_NET_IPCONFIG equ #21               ; текущие IP, маска, шлюз, DNS
+ 29+  847C              CMD_NET_NTP     equ #22                ; точное время; ESP уже учла time: из ini
+ 30+  847C              EVT_FTP_CLIENT  equ #60
+ 31+  847C              EVT_FTP_COMMAND equ #61
+ 32+  847C
+ 33+  847C              RESP_SYS_INFO   equ #82
+ 34+  847C              RESP_WIFI_INI   equ #83
+ 35+  847C              RESP_FTP_START  equ #86
+ 36+  847C              RESP_FTP_STOP   equ #87
+ 37+  847C              RESP_UPDATE_START equ #88
+ 38+  847C              RESP_UPDATE_STOP equ #89
+ 39+  847C              RESP_NET_IPCONFIG equ #A0
+ 40+  847C              RESP_NET_NTP    equ #A2                ; ГГГГММДДЧЧММСС, 14 символов ASCII
+ 41+  847C              RESP_READY      equ #F0
+ 42+  847C              RESP_ERROR      equ #EE                 ; доклад ESP об исключении
+ 43+  847C              RESP_ACK        equ #FE
+ 44+  847C
+ 45+  847C              ; --- передача ---------------------------------------------------------------
+ 46+  847C
+ 47+  847C              ; Отправить пакет: A=CMD, HL=данные, BC=длина.
+ 48+  847C              ; Разрушает A/BC/DE/HL. Тайм-аут очереди передачи обрабатывает ZiFi_PutChar.
+ 49+  847C              Proto_Send:
+ 50+  847C 32 08 86             ld (ProtoCmd),a
+ 51+  847F 22 09 86             ld (ProtoPtr),hl
+ 52+  8482 ED 43 0B 86          ld (ProtoLen),bc
+ 53+  8486 AF                   xor a
+ 54+  8487 32 0D 86             ld (ProtoCsum),a
+ 55+  848A
+ 56+  848A 3E 5A                ld a,PROTO_SYNC                 ; SYNC в контрольную сумму не входит
+ 57+  848C CD BC 8B             call ZiFi_PutChar
+ 58+  848F D8                   ret c
+ 59+  8490 3A 08 86             ld a,(ProtoCmd)
+ 60+  8493 CD C3 84             call Proto_PutSum
+ 61+  8496 D8                   ret c
+ 62+  8497 3A 0B 86             ld a,(ProtoLen)
+ 63+  849A CD C3 84             call Proto_PutSum
+ 64+  849D D8                   ret c
+ 65+  849E 3A 0C 86             ld a,(ProtoLen+1)
+ 66+  84A1 CD C3 84             call Proto_PutSum
+ 67+  84A4 D8                   ret c
+ 68+  84A5
+ 69+  84A5 2A 09 86             ld hl,(ProtoPtr)
+ 70+  84A8 ED 4B 0B 86          ld bc,(ProtoLen)
+ 71+  84AC              .body:
+ 72+  84AC 78                   ld a,b
+ 73+  84AD B1                   or c
+ 74+  84AE 28 0D                jr z,.finish
+ 75+  84B0 7E                   ld a,(hl)
+ 76+  84B1 E5                   push hl
+ 77+  84B2 C5                   push bc
+ 78+  84B3 CD C3 84             call Proto_PutSum
+ 79+  84B6 C1                   pop bc
+ 80+  84B7 E1                   pop hl
+ 81+  84B8 D8                   ret c
+ 82+  84B9 23                   inc hl
+ 83+  84BA 0B                   dec bc
+ 84+  84BB 18 EF                jr .body
+ 85+  84BD              .finish:
+ 86+  84BD 3A 0D 86             ld a,(ProtoCsum)
+ 87+  84C0 C3 BC 8B             jp ZiFi_PutChar
+ 88+  84C3
+ 89+  84C3              ; Отправить байт из A и учесть его в контрольной сумме.
+ 90+  84C3              Proto_PutSum:
+ 91+  84C3 5F                   ld e,a
+ 92+  84C4 3A 0D 86             ld a,(ProtoCsum)
+ 93+  84C7 AB                   xor e
+ 94+  84C8 32 0D 86             ld (ProtoCsum),a
+ 95+  84CB 7B                   ld a,e
+ 96+  84CC C3 BC 8B             jp ZiFi_PutChar
+ 97+  84CF
+ 98+  84CF              ; Отправить пакет без данных: A=CMD.
+ 99+  84CF              Proto_SendEmpty:
+100+  84CF 21 00 00             ld hl,0
+101+  84D2 01 00 00             ld bc,0
+102+  84D5 C3 7C 84             jp Proto_Send
+103+  84D8
+104+  84D8              ; --- приём ------------------------------------------------------------------
+105+  84D8
+106+  84D8              ; Неблокирующий разбор: ZiFi читается через INIR-порции до #BF байт, после чего
+107+  84D8              ; пакет собирается из RAM. Пакет отдаётся только целиком и только с верной
+108+  84D8              ; контрольной суммой; битый или слишком длинный молча отбрасывается.
+109+  84D8              ; Выход: CF=1 и A=CMD — пакет готов (payload в ProtoBuf, длина в ProtoRxLen);
+110+  84D8              ;        CF=0 — данных пока недостаточно.
+111+  84D8              Proto_Poll:
+112+  84D8 CD 93 85             call Proto_GetByte
+113+  84DB D0                   ret nc                          ; очередь пуста — пакета нет
+114+  84DC 5F                   ld e,a                          ; E = принятый байт
+115+  84DD 3A 0E 86             ld a,(ProtoState)
+116+  84E0
+117+  84E0 B7                   or a
+118+  84E1 20 0E                jr nz,.st1
+119+  84E3 7B                   ld a,e                          ; ждём SYNC, мусор вне пакета пропускаем
+120+  84E4 FE 5A                cp PROTO_SYNC
+121+  84E6 C2 D8 84             jp nz,Proto_Poll
+122+  84E9 3E 01                ld a,1
+123+  84EB 32 0E 86             ld (ProtoState),a
+124+  84EE C3 D8 84             jp Proto_Poll
+125+  84F1
+126+  84F1              .st1:
+127+  84F1 3D                   dec a
+128+  84F2 20 16                jr nz,.st2
+129+  84F4 7B                   ld a,e                          ; команда
+130+  84F5 32 0F 86             ld (ProtoRxCmd),a
+131+  84F8 AF                   xor a
+132+  84F9 32 16 86             ld (ProtoCsumTmp),a
+133+  84FC 3A 0F 86             ld a,(ProtoRxCmd)
+134+  84FF 32 16 86             ld (ProtoCsumTmp),a             ; сумма начинается с CMD
+135+  8502 3E 02                ld a,2
+136+  8504 32 0E 86             ld (ProtoState),a
+137+  8507 C3 D8 84             jp Proto_Poll
+138+  850A
+139+  850A              .st2:
+140+  850A 3D                   dec a
+141+  850B 20 0F                jr nz,.st3
+142+  850D 7B                   ld a,e                          ; младший байт длины
+143+  850E 32 10 86             ld (ProtoRxLen),a
+144+  8511 CD B8 85             call Proto_AddCsum
+145+  8514 3E 03                ld a,3
+146+  8516 32 0E 86             ld (ProtoState),a
+147+  8519 C3 D8 84             jp Proto_Poll
+148+  851C
+149+  851C              .st3:
+150+  851C 3D                   dec a
+151+  851D 20 37                jr nz,.st4
+152+  851F 7B                   ld a,e                          ; старший байт длины
+153+  8520 32 11 86             ld (ProtoRxLen+1),a
+154+  8523 CD B8 85             call Proto_AddCsum
+155+  8526 21 1B 87             ld hl,ProtoBuf
+156+  8529 22 12 86             ld (ProtoRxPtr),hl
+157+  852C 21 00 00             ld hl,0
+158+  852F 22 14 86             ld (ProtoRxCount),hl
+159+  8532                      ; Длиннее буфера пакет быть не может: ESP держит тот же предел.
+160+  8532 2A 10 86             ld hl,(ProtoRxLen)
+161+  8535 01 00 04             ld bc,PROTO_MAX
+162+  8538 B7                   or a
+163+  8539 ED 42                sbc hl,bc
+164+  853B 28 08                jr z,.len_ok
+165+  853D 38 06                jr c,.len_ok
+166+  853F CD BE 85             call Proto_ResetRx              ; невозможная длина — пакет игнорируем
+167+  8542 C3 D8 84             jp Proto_Poll
+168+  8545              .len_ok:
+169+  8545 2A 10 86             ld hl,(ProtoRxLen)
+170+  8548 7C                   ld a,h
+171+  8549 B5                   or l
+172+  854A 3E 04                ld a,4
+173+  854C 20 02                jr nz,.set
+174+  854E 3E 05                ld a,5                          ; данных нет — сразу сумма
+175+  8550              .set:
+176+  8550 32 0E 86             ld (ProtoState),a
+177+  8553 C3 D8 84             jp Proto_Poll
+178+  8556
+179+  8556              .st4:
+180+  8556 3D                   dec a
+181+  8557 20 29                jr nz,.st5
+182+  8559 2A 12 86             ld hl,(ProtoRxPtr)              ; байт данных
+183+  855C 73                   ld (hl),e
+184+  855D 23                   inc hl
+185+  855E 22 12 86             ld (ProtoRxPtr),hl
+186+  8561 7B                   ld a,e
+187+  8562 CD B8 85             call Proto_AddCsum
+188+  8565 2A 14 86             ld hl,(ProtoRxCount)
+189+  8568 23                   inc hl
+190+  8569 22 14 86             ld (ProtoRxCount),hl
+191+  856C ED 4B 10 86          ld bc,(ProtoRxLen)
+192+  8570 7C                   ld a,h
+193+  8571 B8                   cp b
+194+  8572 C2 D8 84             jp nz,Proto_Poll
+195+  8575 7D                   ld a,l
+196+  8576 B9                   cp c
+197+  8577 C2 D8 84             jp nz,Proto_Poll
+198+  857A 3E 05                ld a,5
+199+  857C 32 0E 86             ld (ProtoState),a
+200+  857F C3 D8 84             jp Proto_Poll
+201+  8582
+202+  8582              .st5:
+203+  8582 3A 16 86             ld a,(ProtoCsumTmp)             ; сравнить накопленную сумму
+204+  8585 57                   ld d,a
+205+  8586 CD BE 85             call Proto_ResetRx
+206+  8589 7B                   ld a,e
+207+  858A BA                   cp d
+208+  858B C2 D8 84             jp nz,Proto_Poll                ; битый пакет — ищем следующий SYNC
+209+  858E 3A 0F 86             ld a,(ProtoRxCmd)
+210+  8591 37                   scf
+211+  8592 C9                   ret
+212+  8593
+213+  8593              ; Вернуть следующий байт из локальной INIR-порции. Новое обращение к ZIFR
+214+  8593              ; выполняется только после исчерпания уже принятой порции.
+215+  8593              ; Выход: CF=1 и A=байт либо CF=0, если очередь ZiFi пуста.
+216+  8593              Proto_GetByte:
+217+  8593 3A 1B 86             ld a,(ProtoBurstLeft)
+218+  8596 B7                   or a
+219+  8597 20 11                jr nz,.have
+220+  8599 21 5C 86             ld hl,ProtoBurstBuf
+221+  859C CD 9C 8B             call ZiFi_ReadBurst
+222+  859F B7                   or a
+223+  85A0 C8                   ret z
+224+  85A1 32 1B 86             ld (ProtoBurstLeft),a
+225+  85A4 21 5C 86             ld hl,ProtoBurstBuf
+226+  85A7 22 19 86             ld (ProtoBurstPtr),hl
+227+  85AA              .have:
+228+  85AA 2A 19 86             ld hl,(ProtoBurstPtr)
+229+  85AD 7E                   ld a,(hl)
+230+  85AE 23                   inc hl
+231+  85AF 22 19 86             ld (ProtoBurstPtr),hl
+232+  85B2 21 1B 86             ld hl,ProtoBurstLeft
+233+  85B5 35                   dec (hl)
+234+  85B6 37                   scf
+235+  85B7 C9                   ret
+236+  85B8
+237+  85B8              ; Учесть байт A в накопленной контрольной сумме приёма.
+238+  85B8              Proto_AddCsum:
+239+  85B8 21 16 86             ld hl,ProtoCsumTmp
+240+  85BB AE                   xor (hl)
+241+  85BC 77                   ld (hl),a
+242+  85BD C9                   ret
+243+  85BE
+244+  85BE              ; Сбросить состояние приёмника.
+245+  85BE              Proto_ResetRx:
+246+  85BE AF                   xor a
+247+  85BF 32 0E 86             ld (ProtoState),a
+248+  85C2 21 00 00             ld hl,0
+249+  85C5 22 14 86             ld (ProtoRxCount),hl
+250+  85C8 C9                   ret
+251+  85C9
+252+  85C9              ; --- ожидание конкретного ответа --------------------------------------------
+253+  85C9
+254+  85C9              ; Ждать пакет с командой A не дольше DE попыток опроса.
+255+  85C9              ; Доклад об ошибке (#EE) сохраняется в ProtoErr и не считается ответом.
+256+  85C9              ; Выход: CF=0 — пакет получен, CF=1 — тайм-аут.
+257+  85C9              Proto_WaitCmd:
+258+  85C9 32 17 86             ld (ProtoWant),a
+259+  85CC              .loop:
+260+  85CC D5                   push de
+261+  85CD CD D8 84             call Proto_Poll
+262+  85D0 D1                   pop de
+263+  85D1 30 12                jr nc,.idle
+264+  85D3 21 17 86             ld hl,ProtoWant
+265+  85D6 BE                   cp (hl)
+266+  85D7 28 13                jr z,.got
+267+  85D9 FE EE                cp RESP_ERROR
+268+  85DB 20 08                jr nz,.idle
+269+  85DD 3E 01                ld a,1
+270+  85DF 32 18 86             ld (ProtoErr),a
+271+  85E2 CD EE 85             call Proto_SaveErr              ; сохранить текст: 0x83 затрёт ProtoBuf
+272+  85E5              .idle:
+273+  85E5 1B                   dec de
+274+  85E6 7A                   ld a,d
+275+  85E7 B3                   or e
+276+  85E8 20 E2                jr nz,.loop
+277+  85EA 37                   scf
+278+  85EB C9                   ret
+279+  85EC              .got:
+280+  85EC B7                   or a
+281+  85ED C9                   ret
+282+  85EE
+283+  85EE              ; Скопировать payload доклада об ошибке в отдельный буфер с нулём на конце.
+284+  85EE              Proto_SaveErr:
+285+  85EE 21 1B 87             ld hl,ProtoBuf
+286+  85F1 11 1C 86             ld de,ProtoErrText
+287+  85F4 ED 4B 10 86          ld bc,(ProtoRxLen)
+288+  85F8 78                   ld a,b
+289+  85F9 B1                   or c
+290+  85FA 28 09                jr z,.term
+291+  85FC              .copy:
+292+  85FC 7E                   ld a,(hl)
+293+  85FD 12                   ld (de),a
+294+  85FE 23                   inc hl
+295+  85FF 13                   inc de
+296+  8600 0B                   dec bc
+297+  8601 78                   ld a,b
+298+  8602 B1                   or c
+299+  8603 20 F7                jr nz,.copy
+300+  8605              .term:
+301+  8605 AF                   xor a
+302+  8606 12                   ld (de),a
+303+  8607 C9                   ret
+304+  8608
+305+  8608              ; --- данные -----------------------------------------------------------------
+306+  8608
+307+  8608 00           ProtoCmd:       db 0
+308+  8609 00 00        ProtoPtr:       dw 0
+309+  860B 00 00        ProtoLen:       dw 0
+310+  860D 00           ProtoCsum:      db 0
+311+  860E
+312+  860E 00           ProtoState:     db 0                    ; 0..5 — состояние приёмника
+313+  860F 00           ProtoRxCmd:     db 0
+314+  8610 00 00        ProtoRxLen:     dw 0
+315+  8612 00 00        ProtoRxPtr:     dw 0
+316+  8614 00 00        ProtoRxCount:   dw 0
+317+  8616 00           ProtoCsumTmp:   db 0
+318+  8617 00           ProtoWant:      db 0
+319+  8618 00           ProtoErr:       db 0                    ; 1 — ESP присылал доклад об ошибке
+320+  8619 5C 86        ProtoBurstPtr:  dw ProtoBurstBuf
+321+  861B 00           ProtoBurstLeft: db 0
+322+  861C 00 00 00...  ProtoErrText:   ds 64                   ; сохранённый текст последнего доклада
+323+  865C 00 00 00...  ProtoBurstBuf:  ds #BF                  ; одна безопасная INIR-порция ZiFi
+324+  871B 00 00 00...  ProtoBuf:       ds PROTO_MAX            ; payload принятого пакета
+325+  8B1B
+# file closed: C:\Users\�������������\Desktop\WC\ZiFi Micro Python\NTP Time Sync\..\Firmware\src/proto.asm
+109   8B1B                      INCLUDE "zifi_uart.asm"
+# file opened: C:\Users\�������������\Desktop\WC\ZiFi Micro Python\NTP Time Sync\..\Firmware\src/zifi_uart.asm
+  1+  8B1B              ; Обмен с UART ZiFi в TS-Config.
+  2+  8B1B              ; Постоянный порт данных #BFEF выбран намеренно: здесь нельзя применять OUTI,
+  3+  8B1B              ; потому что меняющийся старший байт адреса способен задеть другие устройства
+  4+  8B1B              ; с неполной дешифрацией портов.
+  5+  8B1B              ;
+  6+  8B1B              ; ZiFi предоставляет не классический 16550 UART, а аппаратные очереди:
+  7+  8B1B              ; ZIFI_RX_COUNT сообщает число принятых байтов, ZIFI_TX_FREE — свободное место
+  8+  8B1B              ; очереди передачи, ZIFI_DR читает/пишет данные, ZIFI_CR управляет очередями и
+  9+  8B1B              ; возвращает версию API. Сетевой модуль поверх этих примитивов обменивается
+ 10+  8B1B              ; двоичными пакетами протокола (proto.asm). Текстового обмена больше нет:
+ 11+  8B1B              ; разбор AT-строк на Z80 был источником зависаний и удалён вместе с ним.
+ 12+  8B1B
+ 13+  8B1B              ZIFI_CR        equ #C7EF                 ; управление очередями и версия API
+ 14+  8B1B              ZIFI_DR        equ #BFEF                 ; байт данных RX/TX
+ 15+  8B1B              ZIFI_RX_COUNT  equ #C0EF                 ; число доступных байтов приёма
+ 16+  8B1B              ZIFI_TX_FREE   equ #C1EF                 ; число свободных байтов передачи
+ 17+  8B1B
+ 18+  8B1B              ZIFI_LINE_SIZE equ 192
+ 19+  8B1B
+ 20+  8B1B              ; Обнаружить ZiFi, включить режим API 1 и очистить очередь приёма.
+ 21+  8B1B              ; Выход: CF=0 — устройство найдено, CF=1 — устройство отсутствует.
+ 22+  8B1B              ZiFi_Init:
+ 23+  8B1B 01 EF C7             ld bc,ZIFI_CR
+ 24+  8B1E 3E F1                ld a,#F1
+ 25+  8B20 ED 79                out (c),a
+ 26+  8B22 3E FF                ld a,#FF
+ 27+  8B24 ED 79                out (c),a
+ 28+  8B26 11 00 00             ld de,0
+ 29+  8B29              .wait_version:
+ 30+  8B29 ED 78                in a,(c)
+ 31+  8B2B FE FF                cp #FF
+ 32+  8B2D 20 0B                jr nz,.present
+ 33+  8B2F 1B                   dec de
+ 34+  8B30 7A                   ld a,d
+ 35+  8B31 B3                   or e
+ 36+  8B32 20 F5                jr nz,.wait_version
+ 37+  8B34 AF                   xor a
+ 38+  8B35 32 FA 8B             ld (ZifiPresent),a
+ 39+  8B38 37                   scf
+ 40+  8B39 C9                   ret
+ 41+  8B3A              .present:
+ 42+  8B3A 32 FB 8B             ld (ZifiVersion),a
+ 43+  8B3D 3E 01                ld a,1
+ 44+  8B3F 32 FA 8B             ld (ZifiPresent),a
+ 45+  8B42 CD 47 8B             call ZiFi_ClearRx
+ 46+  8B45 B7                   or a
+ 47+  8B46 C9                   ret
+ 48+  8B47
+ 49+  8B47              ; Команда 1 управляющего регистра атомарно очищает очередь ESP -> Z80.
+ 50+  8B47              ZiFi_ClearRx:
+ 51+  8B47 01 EF C7             ld bc,ZIFI_CR
+ 52+  8B4A 3E 01                ld a,1
+ 53+  8B4C ED 79                out (c),a
+ 54+  8B4E C9                   ret
+ 55+  8B4F
+ 56+  8B4F              ; Команда 2 очищает очередь Z80 -> ESP. В штатном запуске не требуется, но
+ 57+  8B4F              ; оставлена как безопасный примитив восстановления после оборванной команды.
+ 58+  8B4F              ZiFi_ClearTx:
+ 59+  8B4F 01 EF C7             ld bc,ZIFI_CR
+ 60+  8B52 3E 02                ld a,2
+ 61+  8B54 ED 79                out (c),a
+ 62+  8B56 C9                   ret
+ 63+  8B57
+ 64+  8B57              ; DE задаёт величину тайм-аута. Программный предел равен DE << 11 опросов.
+ 65+  8B57              ; Счётчик трёхбайтовый и не зависит от прерываний/частоты кадров WC: вызывающая
+ 66+  8B57              ; сторона уменьшает его только в циклах ожидания UART.
+ 67+  8B57              ZiFi_SetTimeout:
+ 68+  8B57 ED 53 FD 8B          ld (ZiFiTimeout),de
+ 69+  8B5B AF                   xor a
+ 70+  8B5C 32 FF 8B             ld (ZiFiTimeout+2),a
+ 71+  8B5F 06 0B                ld b,11
+ 72+  8B61              .shift:
+ 73+  8B61 2A FD 8B             ld hl,(ZiFiTimeout)
+ 74+  8B64 29                   add hl,hl
+ 75+  8B65 22 FD 8B             ld (ZiFiTimeout),hl
+ 76+  8B68 3A FF 8B             ld a,(ZiFiTimeout+2)
+ 77+  8B6B 8F                   adc a,a
+ 78+  8B6C 32 FF 8B             ld (ZiFiTimeout+2),a
+ 79+  8B6F 10 F0                djnz .shift
+ 80+  8B71 C9                   ret
+ 81+  8B72
+ 82+  8B72              ; Уменьшить программный счётчик на один опрос.
+ 83+  8B72              ; Выход: CF=1 — время осталось, CF=0 — тайм-аут истёк. HL сохраняется, чтобы
+ 84+  8B72              ; функцию можно было вставлять в циклы разбора без потери указателя буфера.
+ 85+  8B72              ZiFi_CheckTimeout:
+ 86+  8B72 E5                   push hl
+ 87+  8B73 2A FD 8B             ld hl,(ZiFiTimeout)
+ 88+  8B76 7C                   ld a,h
+ 89+  8B77 B5                   or l
+ 90+  8B78 20 0A                jr nz,.dec_low
+ 91+  8B7A 3A FF 8B             ld a,(ZiFiTimeout+2)
+ 92+  8B7D B7                   or a
+ 93+  8B7E 28 0B                jr z,.expired
+ 94+  8B80 3D                   dec a
+ 95+  8B81 32 FF 8B             ld (ZiFiTimeout+2),a
+ 96+  8B84              .dec_low:
+ 97+  8B84 2B                   dec hl
+ 98+  8B85 22 FD 8B             ld (ZiFiTimeout),hl
+ 99+  8B88 E1                   pop hl
+100+  8B89 37                   scf
+101+  8B8A C9                   ret
+102+  8B8B              .expired:
+103+  8B8B E1                   pop hl
+104+  8B8C B7                   or a
+105+  8B8D C9                   ret
+106+  8B8E
+107+  8B8E              ; Неблокирующее чтение одного байта.
+108+  8B8E              ; Выход: CF=1 и A=байт либо CF=0, если очередь пуста. Такое соглашение позволяет
+109+  8B8E              ; отличить принятый нулевой байт TCP от отсутствия данных.
+110+  8B8E              ZiFi_GetChar:
+111+  8B8E 01 EF C0             ld bc,ZIFI_RX_COUNT
+112+  8B91 ED 78                in a,(c)
+113+  8B93 B7                   or a
+114+  8B94 C8                   ret z
+115+  8B95 01 EF BF             ld bc,ZIFI_DR
+116+  8B98 ED 78                in a,(c)
+117+  8B9A 37                   scf
+118+  8B9B C9                   ret
+119+  8B9C
+120+  8B9C              ; HL — приёмник. Прочитать через INIR все байты, находящиеся сейчас в очереди.
+121+  8B9C              ; В TS-Config все старшие байты порта ниже #C0 выбирают очередь данных ZiFi,
+122+  8B9C              ; поэтому B одновременно служит безопасным счётчиком INIR.
+123+  8B9C              ; Выход: A — число байтов от 0 до #BF.
+124+  8B9C              ; Ограничение #BF принципиально: при B=#C0 старший байт следующего INIR уже
+125+  8B9C              ; совпал бы с портом счётчика, а при B=0 Z80 прочитал бы 256 байтов.
+126+  8B9C              ZiFi_ReadBurst:
+127+  8B9C C5                   push bc
+128+  8B9D 01 EF C0             ld bc,ZIFI_RX_COUNT
+129+  8BA0 ED 78                in a,(c)
+130+  8BA2 B7                   or a
+131+  8BA3 28 14                jr z,.empty
+132+  8BA5 FE C0                cp #C0
+133+  8BA7 38 02                jr c,.count_ok
+134+  8BA9 3E BF                ld a,#BF
+135+  8BAB              .count_ok:
+136+  8BAB 32 FC 8B             ld (ZiFiBurstCount),a
+137+  8BAE 47                   ld b,a
+138+  8BAF 0E EF                ld c,#EF
+139+  8BB1 ED B2                inir
+140+  8BB3 3A FC 8B             ld a,(ZiFiBurstCount)
+141+  8BB6 C1                   pop bc
+142+  8BB7 B7                   or a
+143+  8BB8 C9                   ret
+144+  8BB9              .empty:
+145+  8BB9 C1                   pop bc
+146+  8BBA AF                   xor a
+147+  8BBB C9                   ret
+148+  8BBC
+149+  8BBC              ; Блокирующая запись одного байта в очередь ESP.
+150+  8BBC              ; Вход: A — байт. Выход: CF=0 — отправлен, CF=1 — аппаратная очередь так и не
+151+  8BBC              ; освободилась. BC/DE сохраняются; исходный A извлекается только после ожидания.
+152+  8BBC              ZiFi_PutChar:
+153+  8BBC C5                   push bc
+154+  8BBD D5                   push de
+155+  8BBE F5                   push af
+156+  8BBF 11 00 00             ld de,0
+157+  8BC2              .wait:
+158+  8BC2 01 EF C1             ld bc,ZIFI_TX_FREE
+159+  8BC5 ED 78                in a,(c)
+160+  8BC7 B7                   or a
+161+  8BC8 20 0A                jr nz,.space
+162+  8BCA 1B                   dec de
+163+  8BCB 7A                   ld a,d
+164+  8BCC B3                   or e
+165+  8BCD 20 F3                jr nz,.wait
+166+  8BCF F1                   pop af
+167+  8BD0 D1                   pop de
+168+  8BD1 C1                   pop bc
+169+  8BD2 37                   scf
+170+  8BD3 C9                   ret
+171+  8BD4              .space:
+172+  8BD4 F1                   pop af
+173+  8BD5 01 EF BF             ld bc,ZIFI_DR
+174+  8BD8 ED 79                out (c),a
+175+  8BDA D1                   pop de
+176+  8BDB C1                   pop bc
+177+  8BDC B7                   or a
+178+  8BDD C9                   ret
+179+  8BDE
+180+  8BDE              ; Передать нуль-терминированную AT-строку без самого нулевого байта.
+181+  8BDE              ; Вход: HL — строка; выход: CF=1 при тайм-ауте любого символа.
+182+  8BDE              ZiFi_PutZ:
+183+  8BDE 7E                   ld a,(hl)
+184+  8BDF B7                   or a
+185+  8BE0 C8                   ret z
+186+  8BE1 E5                   push hl
+187+  8BE2 CD BC 8B             call ZiFi_PutChar
+188+  8BE5 E1                   pop hl
+189+  8BE6 D8                   ret c
+190+  8BE7 23                   inc hl
+191+  8BE8 18 F4                jr ZiFi_PutZ
+192+  8BEA
+193+  8BEA              ; Передать ровно BC байтов, включая возможные нули и CR/LF. Используется после
+194+  8BEA              ; приглашения CIPSEND для двоичного TCP payload. Выход: CF=1 при тайм-ауте.
+195+  8BEA              ZiFi_PutBlock:
+196+  8BEA 78                   ld a,b
+197+  8BEB B1                   or c
+198+  8BEC C8                   ret z
+199+  8BED              .loop:
+200+  8BED 7E                   ld a,(hl)
+201+  8BEE CD BC 8B             call ZiFi_PutChar
+202+  8BF1 D8                   ret c
+203+  8BF2 23                   inc hl
+204+  8BF3 0B                   dec bc
+205+  8BF4 78                   ld a,b
+206+  8BF5 B1                   or c
+207+  8BF6 20 F5                jr nz,.loop
+208+  8BF8 B7                   or a
+209+  8BF9 C9                   ret
+210+  8BFA
+211+  8BFA              ; Прочитать одну строку AT до CR/LF. LF отбрасывается, CR сохраняется.
+212+  8BFA              ; Вызывающая сторона должна заранее запустить ZiFiTimeout. При тайм-ауте
+213+  8BFA              ; возвращается неполная строка.
+214+  8BFA              ; Буфер всегда завершается нулём. Сохранённый CR не мешает проверке префиксов
+215+  8BFA              ; OK/ERROR и позволяет не объединять соседние ответы AT.
+216+  8BFA 00           ZifiPresent:    db 0                    ; 1 после успешного чтения версии API
+217+  8BFB 00           ZifiVersion:    db 0                    ; значение, возвращённое ZIFI_CR
+218+  8BFC 00           ZiFiBurstCount: db 0
+219+  8BFD 00 00 00     ZiFiTimeout:    ds 3                    ; 24-битный программный счётчик ожидания
+220+  8C00
+# file closed: C:\Users\�������������\Desktop\WC\ZiFi Micro Python\NTP Time Sync\..\Firmware\src/zifi_uart.asm
+110   8C00
+111   8C00              ; Переходники API Wild Commander. Номер функции передаётся в A и выполняется
+112   8C00              ; общим входом WC_API. Для функций, где вызывающий код уже занимает A под
+113   8C00              ; параметр, значение переносится в альтернативный AF через EX AF,AF'.
+114   8C00              WC_STREAM:
+115   8C00 3E 39                ld a,FN_STREAM
+116   8C02 C3 06 60             jp WC_API
+117   8C05              WC_FENTRY:
+118   8C05 3E 3B                ld a,FN_FENTRY
+119   8C07 C3 06 60             jp WC_API
+120   8C0A              WC_GFILE:
+121   8C0A 3E 3E                ld a,FN_GFILE
+122   8C0C C3 06 60             jp WC_API
+123   8C0F              WC_GDIR:
+124   8C0F 3E 3F                ld a,FN_GDIR
+125   8C11 C3 06 60             jp WC_API
+126   8C14              WC_LOAD512:
+127   8C14 3E 30                ld a,FN_LOAD512
+128   8C16 C3 06 60             jp WC_API
+129   8C19              WC_ADIR:
+130   8C19 08                   ex af,af'
+131   8C1A 3E 38                ld a,FN_ADIR
+132   8C1C C3 06 60             jp WC_API
+133   8C1F              WC_FINDNEXT:
+134   8C1F 08                   ex af,af'
+135   8C20 3E 3A                ld a,FN_FINDNEXT
+136   8C22 C3 06 60             jp WC_API
+137   8C25
+138   8C25              mainEnd:
+139   8C25                      ; Код и данные обязаны поместиться в окно #8000..#BFFF.
+140   8C25                      ASSERT mainEnd <= #C000, "plugin code exceeds the #8000 page"
+141   8C25                      ENT
+142   0E25              endCode:
+143   0E25                      SAVEBIN "../build/NTPTIME.WMF",startCode,endCode-startCode
+144   0E25
+# file closed: main.asm
