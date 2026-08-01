@@ -35,6 +35,7 @@ class WebDavServer {
   void receiveHeader();
   void closeClient();
   void processRequest(size_t headerLength, size_t bodyOffset);
+  bool discardRequestBody(uint32_t contentLength);
 
   bool sendText(const char* text);
   bool sendBytes(const uint8_t* data, size_t length,
@@ -45,6 +46,8 @@ class WebDavServer {
 
   bool decodePath(const char* requestTarget, char output[kMaxPath + 1]) const;
   static const char* findHeader(char* headers, const char* wanted);
+  static bool parseContentLength(const char* headers, uint32_t& contentLength,
+                                 bool& present);
   static bool equalsNoCase(const char* left, const char* right);
 
   void handleOptions();

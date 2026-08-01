@@ -13,6 +13,7 @@ namespace zifi {
 namespace {
 
 constexpr uint32_t kHeaderTimeoutMs = 10000;
+constexpr uint32_t kRequestBodyIdleTimeoutMs = 10000;
 constexpr uint32_t kSendTimeoutMs = 30000;
 constexpr uint32_t kPutIdleTimeoutMs = 60000;
 
@@ -271,6 +272,106 @@ const char* WebDavServer::findHeader(char* headers, const char* wanted) {
   return nullptr;
 }
 
+bool WebDavServer::parseContentLength(const char* headers,
+                                      uint32_t& contentLength,
+                                      bool& present) {
+  static constexpr char kWanted[] = "Content-Length";
+  contentLength = 0;
+  present = false;
+
+  const char* line = headers;
+  while (line != nullptr && *line != 0) {
+    const char* end = strstr(line, "\r\n");
+    size_t delimiterLength = 2;
+    if (end == nullptr) {
+      end = strchr(line, '\n');
+      delimiterLength = 1;
+    }
+    const size_t lineLength =
+        end == nullptr ? strlen(line) : static_cast<size_t>(end - line);
+    if (lineLength == 0) {
+      break;
+    }
+
+    const char* colon =
+        static_cast<const char*>(memchr(line, ':', lineLength));
+    if (colon != nullptr) {
+      const size_t nameLength = static_cast<size_t>(colon - line);
+      bool same = nameLength == sizeof(kWanted) - 1;
+      for (size_t i = 0; same && i < nameLength; ++i) {
+        same = tolower(static_cast<unsigned char>(line[i])) ==
+               tolower(static_cast<unsigned char>(kWanted[i]));
+      }
+      if (same) {
+        // Несколько Content-Length делают границу тела неоднозначной.
+        if (present) {
+          return false;
+        }
+        const char* value = colon + 1;
+        const char* valueEnd = line + lineLength;
+        while (value < valueEnd && (*value == ' ' || *value == '\t')) {
+          ++value;
+        }
+        while (valueEnd > value &&
+               (valueEnd[-1] == ' ' || valueEnd[-1] == '\t')) {
+          --valueEnd;
+        }
+        if (value == valueEnd) {
+          return false;
+        }
+
+        uint32_t parsed = 0;
+        for (const char* p = value; p < valueEnd; ++p) {
+          if (*p < '0' || *p > '9') {
+            return false;
+          }
+          const uint32_t digit = static_cast<uint32_t>(*p - '0');
+          if (parsed > (UINT32_MAX - digit) / 10U) {
+            return false;
+          }
+          parsed = parsed * 10U + digit;
+        }
+        contentLength = parsed;
+        present = true;
+      }
+    }
+    line = end == nullptr ? nullptr : end + delimiterLength;
+  }
+  return true;
+}
+
+bool WebDavServer::discardRequestBody(uint32_t contentLength) {
+  uint32_t remaining = contentLength;
+  uint32_t idleSince = millis();
+  while (remaining != 0) {
+    const int available = client_.available();
+    if (available > 0) {
+      size_t wanted = static_cast<size_t>(available);
+      if (wanted > sizeof(ioBuffer_)) {
+        wanted = sizeof(ioBuffer_);
+      }
+      if (wanted > remaining) {
+        wanted = static_cast<size_t>(remaining);
+      }
+      const int received = client_.read(ioBuffer_, wanted);
+      if (received > 0) {
+        remaining -= static_cast<uint32_t>(received);
+        idleSince = millis();
+        continue;
+      }
+    }
+    if (!client_.connected() ||
+        static_cast<uint32_t>(millis() - idleSince) >=
+            kRequestBodyIdleTimeoutMs) {
+      emitDiagnostic("webdav", "request body incomplete");
+      return false;
+    }
+    delay(1);
+    yield();
+  }
+  return true;
+}
+
 bool WebDavServer::decodePath(const char* requestTarget,
                               char output[kMaxPath + 1]) const {
   if (requestTarget == nullptr) {
@@ -407,6 +508,21 @@ void WebDavServer::processRequest(size_t headerLength, size_t bodyOffset) {
   }
   char* headers = firstEnd + delimiterLength;
 
+  uint32_t contentLength = 0;
+  bool hasContentLength = false;
+  if (!parseContentLength(headers, contentLength, hasContentLength)) {
+    sendStatus(400, "Bad Content-Length");
+    return;
+  }
+  const bool isPut = equalsNoCase(method, "PUT");
+  // WinSCP посылает XML-тело с PROPFIND. Если закрыть сокет, не дочитав его,
+  // lwIP ответит TCP RST и клиент сочтёт уже разобранный 207 оборванным.
+  if (!isPut && hasContentLength && contentLength != 0 &&
+      !discardRequestBody(contentLength)) {
+    sendStatus(408, "Request Timeout");
+    return;
+  }
+
   if (equalsNoCase(method, "OPTIONS")) {
     handleOptions();
   } else if (equalsNoCase(method, "PROPFIND")) {
@@ -416,26 +532,15 @@ void WebDavServer::processRequest(size_t headerLength, size_t bodyOffset) {
     handleGet(path, false);
   } else if (equalsNoCase(method, "HEAD")) {
     handleGet(path, true);
-  } else if (equalsNoCase(method, "PUT")) {
-    const char* value = findHeader(headers, "Content-Length");
-    if (value == nullptr) {
+  } else if (isPut) {
+    if (!hasContentLength) {
       sendStatus(411, "Length Required");
-      return;
-    }
-    char* tail = nullptr;
-    const unsigned long parsed = strtoul(value, &tail, 10);
-    while (tail != nullptr && (*tail == ' ' || *tail == '\t')) {
-      ++tail;
-    }
-    if (tail == value || tail == nullptr || *tail != 0) {
-      sendStatus(400, "Bad Content-Length");
       return;
     }
     const size_t initialLength = headerLength_ > bodyOffset
                                      ? headerLength_ - bodyOffset
                                      : 0;
-    handlePut(path, static_cast<uint32_t>(parsed),
-              header_ + bodyOffset, initialLength);
+    handlePut(path, contentLength, header_ + bodyOffset, initialLength);
   } else if (equalsNoCase(method, "DELETE")) {
     handleDelete(path);
   } else if (equalsNoCase(method, "MKCOL")) {

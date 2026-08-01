@@ -22,6 +22,9 @@
 - штатный `SYS_RESET (0x0F)`: ACK полностью уходит в UART, затем выполняется
   `ESP.restart()`; software/hardware watchdog не отключаются.
 
+Пошаговая установка плагина, обновление ESP и настройка WinSCP для новичка
+описаны в [`WebDAV Server/README.md`](WebDAV%20Server/README.md).
+
 ## Зафиксированный SDK
 
 Сборка использует последние стабильные релизы для ESP8266:

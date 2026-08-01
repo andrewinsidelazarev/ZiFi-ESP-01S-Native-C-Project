@@ -1,0 +1,3557 @@
+# file opened: main.asm
+   1  0000              ; WebDAV-сервер ZiFi для ZX Evolution / TS-Config.
+   2  0000              ; Плагин меню Wild Commander; корень WebDAV совпадает с корнем выбранной SD-карты.
+   3  0000              ;
+   4  0000              ; Файл задаёт физическую компоновку WMF. Первые 512 байтов содержат заголовок
+   5  0000              ; формата #0A, а исполняемый код собирается с логическим адресом #8000. Wild
+   6  0000              ; Commander загружает страницу кода в это окно и передаёт управление PLUGIN.
+   7  0000              ; Page1 принимает распакованные 512-байтные блоки и публикуется по 16 КиБ.
+   8  0000
+   9  0000                      DEVICE ZXSPECTRUM128
+  10  0000                      INCLUDE "wc_api.inc"
+# file opened: C:\Users\�������������\Desktop\WC\ZiFi ESP-01S\WebDAV Server\..\..\ZiFi Micro Python\Firmware\src/wc_api.inc
+   1+ 0000              ; Минимальный набор API Wild Commander v1.01 для плагина ZiFi FTP.
+   2+ 0000              ; Плагин вызывает общий диспетчер WC_API с номером функции в A. Ни один из этих
+   3+ 0000              ; переходников не обращается к портам SD: файловая система остаётся под контролем
+   4+ 0000              ; Wild Commander и его выбранного STREAM.
+   5+ 0000
+   6+ 0000              WC_API      equ #6006
+   7+ 0000              WC_PAGE2    equ #6002
+   8+ 0000              WC_PAGE3    equ #6003
+   9+ 0000
+  10+ 0000              FN_MNGC_PL  equ #00                    ; отобразить страницу плагина в #C000
+  11+ 0000              FN_PRWOW    equ #01                    ; открыть окно и сохранить фон
+  12+ 0000              FN_RRESB    equ #02                    ; восстановить сохранённую область экрана
+  13+ 0000              FN_TXTPR    equ #0B                    ; вывести текст в окно
+  14+ 0000              FN_GEDPL    equ #0F                    ; получить параметры текущего дисплея
+  15+ 0000              FN_ESC      equ #17                    ; проверить клавишу Esc
+  16+ 0000              FN_LOAD512  equ #30                    ; прочитать сектор открытого файла
+  17+ 0000              FN_SAVE512  equ #31                    ; записать сектор открытого файла
+  18+ 0000              FN_STREAM   equ #39                    ; выбрать/создать файловый поток
+  19+ 0000              FN_ADIR     equ #38                    ; начать перечисление каталога
+  20+ 0000              FN_FINDNEXT equ #3A                    ; получить следующую запись каталога
+  21+ 0000              FN_FENTRY   equ #3B                    ; найти FAT-запись файла или каталога
+  22+ 0000              FN_GFILE    equ #3E                    ; открыть найденный файл
+  23+ 0000              FN_GDIR     equ #3F                    ; войти в найденный каталог
+  24+ 0000              FN_MKFILE   equ #48                    ; создать файл заданного размера
+  25+ 0000              FN_MKDIR    equ #49                    ; создать каталог
+  26+ 0000              FN_RENAME   equ #4A                    ; переименовать FAT-запись
+  27+ 0000              FN_DELETE   equ #4B                    ; удалить файл или пустой каталог
+  28+ 0000              FN_APPEND   equ #4C                    ; дописать 0..#4000 байт в конец найденного файла
+  29+ 0000              FN_MNG8_PL  equ #4F                    ; отобразить страницу плагина в #8000
+  30+ 0000              FN_INT_PL   equ #56                    ; режим взаимодействия плагина с интерфейсом WC
+  31+ 0000
+  32+ 0000              ; Специальные селекторы STREAM: CLONE копирует состояние активной панели только
+  33+ 0000              ; при старте, ROOT переводит уже созданный поток в корень его собственного тома.
+  34+ 0000              STREAM_CLONE equ #FE
+  35+ 0000              STREAM_ROOT  equ #FF
+  36+ 0000
+# file closed: C:\Users\�������������\Desktop\WC\ZiFi ESP-01S\WebDAV Server\..\..\ZiFi Micro Python\Firmware\src/wc_api.inc
+  11  0000
+  12  0000              startCode:
+  13  0000                      ORG #0000
+  14  0000                      INCLUDE "wc_header.inc"
+# file opened: wc_header.inc
+   1+ 0000              ; Заголовок .WMF для Wild Commander, формат #0A.
+   2+ 0000              ; Страница 0 содержит код и compressed staging, страница 1 — 16-КиБ raw PUT.
+   3+ 0000              ; Заголовок физически занимает 512 байтов. Поля, не используемые инструментом
+   4+ 0000              ; меню типа #03, заполняются нулями/резервом, чтобы код начинался с границы сектора.
+   5+ 0000
+   6+ 0000 00 00 00...          ds 16
+   7+ 0010 57 69 6C 64          db "WildCommanderMDL"
+   7+ 0014 43 6F 6D 6D
+   7+ 0018 61 6E 64 65
+   7+ 001C 72 4D 44 4C
+   8+ 0020 0A                   db #0A
+   9+ 0021 00                   db 0
+  10+ 0022 02                   db 2                          ; всего страниц: код + raw-буфер 16 КиБ
+  11+ 0023 00                   db 0                          ; страница 0 подключается по адресу #8000
+  12+ 0024
+  13+ 0024                      ; Первая пара описывает страницу 0: смещение и число 512-байтных секторов
+  14+ 0024                      ; кода с округлением вверх. Остальные пары зарезервированы форматом WMF.
+  15+ 0024 00 16                db 0,(mainEnd-mainStart+511)/512
+  16+ 0026 00 00                db 0,0
+  17+ 0028 00 00                db 0,0
+  18+ 002A 00 00                db 0,0
+  19+ 002C 00 00                db 0,0
+  20+ 002E 00 00                db 0,0
+  21+ 0030
+  22+ 0030 00 00 00...          ds 16
+  23+ 0040 00 00 00...          ds 32*3
+  24+ 00A0 00                   db 0
+  25+ 00A1 00 00 00 00          dd 0                          ; инструмент меню, не привязанный к выбранному файлу
+  26+ 00A5
+  27+ 00A5              .plugin_name
+  28+ 00A5 5A 69 46 69          db "ZiFi WebDAV Server v0.1"
+  28+ 00A9 20 57 65 62
+  28+ 00AD 44 41 56 20
+  28+ 00B1 53 65 72 76
+  28+ 00B5 65 72 20 76
+  28+ 00B9 30 2E 31
+  29+ 00BC 20 20 20...          ds 32-($-.plugin_name),' '
+  30+ 00C5 03                   db #03                        ; запуск из меню плагинов
+  31+ 00C6 00 00 00...          ds 6
+  32+ 00CC 00 00 00...          ds 32                         ; резерв заголовка для плагина типа #03
+  33+ 00EC
+# file closed: wc_header.inc
+  15  00EC
+  16  00EC 00 00 00...          ALIGN 512                         ; код начинается после сектора заголовка
+  17  0200                      DISP #8000
+  18  8000              mainStart:
+  19  8000                      ; Порядок INCLUDE важен: webdav_server включает UI, протокол и VFS,
+  20  8000                      ; а config и UART предоставляют используемые ими общие процедуры.
+  21  8000                      INCLUDE "webdav_server.asm"
+# file opened: webdav_server.asm
+   1+ 8000              ; Точка входа плагина. PLUGIN обязан быть первым байтом по адресу #8000.
+   2+ 8000              ;
+   3+ 8000              ; Что делает плагин: находит zifi.ini, отдаёт его на ESP целиком, просит поднять
+   4+ 8000              ; общий FTP/WebDAV storage-режим и дальше только отвечает на файловые запросы.
+   5+ 8000              ; Отдельной команды WebDAV в совместимом UART-контракте нет: CMD_FTP_START
+   6+ 8000              ; запускает WebDAV на фиксированном порту 80 вместе с FTP на переданном порту.
+   7+ 8000              ; Сеть, TCP, HTTP и WebDAV целиком находятся на стороне Native-прошивки ESP.
+   8+ 8000              ;
+   9+ 8000              ; IX при входе указывает на служебную структуру Wild Commander; поле IX+29 —
+  10+ 8000              ; устройство активной панели, его надо забрать до того, как IX займут окна.
+  11+ 8000
+  12+ 8000              PLUGIN:
+  13+ 8000 DD E5                push ix
+  14+ 8002 DD 7E 1D             ld a,(ix+29)
+  15+ 8005 32 73 A7             ld (ConfigPanelDevice),a
+  16+ 8008 3E 01                ld a,1
+  17+ 800A CD C7 AA             call WC_INT_PL                   ; WC не должен перерисовывать часы под окном
+  18+ 800D CD 6E AA             call WC_GEDPL
+  19+ 8010 CD A0 82             call Ui_Open
+  20+ 8013
+  21+ 8013 21 EA 84             ld hl,UiStageConfig
+  22+ 8016 CD BE 82             call Ui_SetStatus
+  23+ 8019 CD B1 82             call Ui_Draw
+  24+ 801C CD 4D A6             call Config_Load                 ; найти и прочитать zifi.ini
+  25+ 801F 38 26                jr c,.config_error
+  26+ 8021
+  27+ 8021 21 01 85             ld hl,UiStageZifi
+  28+ 8024 CD BE 82             call Ui_SetStatus
+  29+ 8027 CD B1 82             call Ui_Draw
+  30+ 802A CD A5 80             call Link_Start                  ; ZiFi + готовность ESP + Wi-Fi + WebDAV
+  31+ 802D 38 35                jr c,.network_error
+  32+ 802F
+  33+ 802F 21 6C 85             ld hl,UiStageListening
+  34+ 8032 CD BE 82             call Ui_SetStatus
+  35+ 8035 CD 00 83             call Ui_BuildIp
+  36+ 8038 CD B1 82             call Ui_Draw
+  37+ 803B
+  38+ 803B              .server_loop:
+  39+ 803B                      ; Vfs_Serve разбирает всё, что уже пришло, и отвечает на файловые
+  40+ 803B                      ; запросы. HALT отдаёт время WC и не создаёт busy-loop на Z80.
+  41+ 803B FB                   ei
+  42+ 803C CD 10 82             call Vfs_Serve
+  43+ 803F CD 73 AA             call WC_ESC
+  44+ 8042 20 53                jr nz,.exit
+  45+ 8044 76                   halt
+  46+ 8045 18 F4                jr .server_loop
+  47+ 8047
+  48+ 8047              .config_error:
+  49+ 8047 3A 75 A7             ld a,(ConfigError)
+  50+ 804A FE 01                cp 1
+  51+ 804C 21 7F 85             ld hl,UiErrorSd
+  52+ 804F 28 39                jr z,.fatal
+  53+ 8051 FE 02                cp 2
+  54+ 8053 21 9C 85             ld hl,UiErrorDir
+  55+ 8056 28 32                jr z,.fatal
+  56+ 8058 FE 03                cp 3
+  57+ 805A 21 BB 85             ld hl,UiErrorIni
+  58+ 805D 28 2B                jr z,.fatal
+  59+ 805F 21 D9 85             ld hl,UiErrorConfig
+  60+ 8062 18 26                jr .fatal
+  61+ 8064
+  62+ 8064              .network_error:
+  63+ 8064                      ; LinkError: 1 — нет ZiFi, 2 — ESP молчит, 3 — Wi-Fi/IP, 4 — storage-режим.
+  64+ 8064 3A 21 82             ld a,(LinkError)
+  65+ 8067 FE 01                cp 1
+  66+ 8069 21 2A 86             ld hl,UiErrorNoZifi
+  67+ 806C 28 1C                jr z,.fatal
+  68+ 806E FE 02                cp 2
+  69+ 8070 21 9B 86             ld hl,UiErrorFirmware
+  70+ 8073 28 15                jr z,.fatal
+  71+ 8075 FE 03                cp 3
+  72+ 8077 20 05                jr nz,.err_server
+  73+ 8079 CD 73 81             call Link_BuildFail            ; HL -> "ini=NN <причина от ESP>"
+  74+ 807C 18 0C                jr .fatal
+  75+ 807E              .err_server:
+  76+ 807E                      ; Причину отказа FTP/WebDAV присылает ESP пакетом #EE — показываем её.
+  77+ 807E 21 7C 86             ld hl,UiErrorServer
+  78+ 8081 3A 82 88             ld a,(ProtoErr)
+  79+ 8084 B7                   or a
+  80+ 8085 28 03                jr z,.fatal
+  81+ 8087 21 86 88             ld hl,ProtoErrText
+  82+ 808A
+  83+ 808A              .fatal:
+  84+ 808A CD BE 82             call Ui_SetStatus
+  85+ 808D CD B1 82             call Ui_Draw
+  86+ 8090              .fatal_wait:
+  87+ 8090 FB                   ei
+  88+ 8091 76                   halt
+  89+ 8092 CD 73 AA             call WC_ESC
+  90+ 8095 28 F9                jr z,.fatal_wait
+  91+ 8097
+  92+ 8097              .exit:
+  93+ 8097 CD 03 82             call Link_Stop                   ; попросить ESP закрыть оба listener
+  94+ 809A DD 21 26 83          ld ix,WebDavWindow
+  95+ 809E CD 64 AA             call WC_RRESB
+  96+ 80A1                      ; При возврате Wild Commander сам восстанавливает настройки прерываний.
+  97+ 80A1 AF                   xor a                            ; код возврата: обычный выход из плагина
+  98+ 80A2 DD E1                pop ix
+  99+ 80A4 C9                   ret
+ 100+ 80A5
+ 101+ 80A5              ; --- запуск и остановка обмена ----------------------------------------------
+ 102+ 80A5
+ 103+ 80A5              ; Единица опроса очереди ZiFi. Ею НЕ измеряется длительность операции: время
+ 104+ 80A5              ; подключения к сети заранее неизвестно, а угаданные пределы уже приводили к
+ 105+ 80A5              ; ложным ошибкам. Долгий ответ ждём столько, сколько нужно, а живость ESP
+ 106+ 80A5              ; проверяем пингом: пришёл READY — значит модуль работает, ждём дальше.
+ 107+ 80A5              LINK_TRY        equ 12000
+ 108+ 80A5              LINK_PROBE      equ 10                   ; проб между пингами живости
+ 109+ 80A5              LINK_SILENCE    equ 15                   ; столько пингов без READY = ESP мёртв
+ 110+ 80A5
+ 111+ 80A5              ; Поднять весь тракт. Выход: CF=1 и LinkError с причиной.
+ 112+ 80A5              Link_Start:
+ 113+ 80A5 AF                   xor a
+ 114+ 80A6 32 21 82             ld (LinkError),a
+ 115+ 80A9 CD 7A A9             call ZiFi_Init                   ; режим API 1 и очистка очереди приёма
+ 116+ 80AC 30 07                jr nc,.zifi_ok
+ 117+ 80AE 3E 01                ld a,1
+ 118+ 80B0 32 21 82             ld (LinkError),a
+ 119+ 80B3 37                   scf
+ 120+ 80B4 C9                   ret
+ 121+ 80B5              .zifi_ok:
+ 122+ 80B5                      ; ESP перезапускается ПЕРЕД работой. RESET ZX её не трогает, поэтому без
+ 123+ 80B5                      ; этого плагин каждый раз садился на кучу, оставшуюся от прошлого сеанса:
+ 124+ 80B5                      ; свободной памяти много, но она раздроблена, и постоянные буферы уже не
+ 125+ 80B5                      ; выделяются целым куском. На железе это выглядело как чтение нулевой
+ 126+ 80B5                      ; длины у файлов больше сектора (err=retr:uart-rx-memory) и как отказ
+ 127+ 80B5                      ; кольца приёма (err=stor-buffer:MemoryError). После сброса main.py
+ 128+ 80B5                      ; стартует заново и резервирует буферы первым делом.
+ 129+ 80B5                      ; Ответ не проверяем: ESP может быть уже в сбросе или ещё не готова —
+ 130+ 80B5                      ; готовность всё равно устанавливается циклом PING ниже.
+ 131+ 80B5 3E 0F                ld a,CMD_SYS_RESET
+ 132+ 80B7 CD 39 87             call Proto_SendEmpty
+ 133+ 80BA                      ; Готовность ESP: PING повторяем, пока не ответит READY. ESP сам в линию
+ 134+ 80BA                      ; ничего не пишет, поэтому мусора тут не бывает и ловить нечего.
+ 135+ 80BA                      ; Попыток столько же, сколько в update.sna после его SYS_RESET: там эта
+ 136+ 80BA                      ; величина проверена на реальном времени загрузки MicroPython.
+ 137+ 80BA 06 1E                ld b,30
+ 138+ 80BC              .ping:
+ 139+ 80BC C5                   push bc
+ 140+ 80BD 3E 04                ld a,CMD_PING
+ 141+ 80BF CD 39 87             call Proto_SendEmpty
+ 142+ 80C2 3E F0                ld a,RESP_READY
+ 143+ 80C4 11 E0 2E             ld de,LINK_TRY
+ 144+ 80C7 CD 33 88             call Proto_WaitCmd
+ 145+ 80CA C1                   pop bc
+ 146+ 80CB 30 09                jr nc,.ready
+ 147+ 80CD 10 ED                djnz .ping
+ 148+ 80CF 3E 02                ld a,2
+ 149+ 80D1 32 21 82             ld (LinkError),a
+ 150+ 80D4 37                   scf
+ 151+ 80D5 C9                   ret
+ 152+ 80D6              .ready:
+ 153+ 80D6                      ; Показать версию прошивки ESP: раньше её давал AT+GMR, теперь SYS_INFO.
+ 154+ 80D6                      ; Это же служит доказательством, что двоичный обмен реально работает.
+ 155+ 80D6 3E 02                ld a,CMD_SYS_INFO
+ 156+ 80D8 CD 39 87             call Proto_SendEmpty
+ 157+ 80DB 3E FE                ld a,RESP_ACK
+ 158+ 80DD 11 E0 2E             ld de,LINK_TRY
+ 159+ 80E0 CD 33 88             call Proto_WaitCmd
+ 160+ 80E3 3E 82                ld a,RESP_SYS_INFO
+ 161+ 80E5 CD CD 81             call Link_WaitResult
+ 162+ 80E8 38 12                jr c,.no_info
+ 163+ 80EA                      ; Ответ не завершён нулём — дописываем его перед разбором.
+ 164+ 80EA 21 85 89             ld hl,ProtoBuf
+ 165+ 80ED ED 4B 7A 88          ld bc,(ProtoRxLen)
+ 166+ 80F1 09                   add hl,bc
+ 167+ 80F2 36 00                ld (hl),0
+ 168+ 80F4                      ; В окне показываем только версию (после "MP:"), а не весь ответ с RAM/Flash.
+ 169+ 80F4 CD 9B 81             call Link_FindVersion
+ 170+ 80F7 CD C6 82             call Ui_SetFirmware
+ 171+ 80FA 18 06                jr .info_done
+ 172+ 80FC              .no_info:
+ 173+ 80FC 21 CE 86             ld hl,UiFirmwareSilent
+ 174+ 80FF CD C6 82             call Ui_SetFirmware
+ 175+ 8102              .info_done:
+ 176+ 8102 21 28 85             ld hl,UiStageWifiJoin
+ 177+ 8105 CD BE 82             call Ui_SetStatus
+ 178+ 8108 CD B1 82             call Ui_Draw
+ 179+ 810B
+ 180+ 810B                      ; Отдаём zifi.ini целиком: разбор SSID/пароля/смещения GMT — на ESP.
+ 181+ 810B 3E 03                ld a,CMD_WIFI_INI
+ 182+ 810D 21 7A A7             ld hl,IniBuffer
+ 183+ 8110 ED 4B 76 A7          ld bc,(IniLength)
+ 184+ 8114 CD E6 86             call Proto_Send
+ 185+ 8117 3E FE                ld a,RESP_ACK
+ 186+ 8119 11 E0 2E             ld de,LINK_TRY
+ 187+ 811C CD 33 88             call Proto_WaitCmd
+ 188+ 811F                      ; Подключение к сети занимает секунды, поэтому ждём с повтором.
+ 189+ 811F 3E 83                ld a,RESP_WIFI_INI
+ 190+ 8121 CD CD 81             call Link_WaitResult
+ 191+ 8124 38 3F                jr c,.wifi_fail
+ 192+ 8126 3A 85 89             ld a,(ProtoBuf)
+ 193+ 8129 B7                   or a
+ 194+ 812A 28 39                jr z,.wifi_fail
+ 195+ 812C                      ; Запомнить выданный IP для окна статуса.
+ 196+ 812C 21 86 89             ld hl,ProtoBuf+1
+ 197+ 812F 11 9C 82             ld de,LocalIp
+ 198+ 8132 01 04 00             ld bc,4
+ 199+ 8135 ED B0                ldir
+ 200+ 8137
+ 201+ 8137                      ; IP выводим СРАЗУ: если дальше сорвётся WebDAV, пользователь всё равно
+ 202+ 8137                      ; увидит, что сеть поднялась и адрес получен.
+ 203+ 8137 CD 00 83             call Ui_BuildIp
+ 204+ 813A 21 53 85             ld hl,UiStageWebDav
+ 205+ 813D CD BE 82             call Ui_SetStatus
+ 206+ 8140 CD B1 82             call Ui_Draw
+ 207+ 8143
+ 208+ 8143                      ; Совместимая команда поднимает сразу два listener: WebDAV на 80 и
+ 209+ 8143                      ; companion FTP на переданном порту 21. Учётные данные относятся только
+ 210+ 8143                      ; к companion FTP и оставлены равными zx/zx, как в исходном плагине.
+ 211+ 8143 3E 06                ld a,CMD_FTP_START
+ 212+ 8145 21 24 82             ld hl,LinkServiceStart
+ 213+ 8148 01 08 00             ld bc,LinkServiceStartLen
+ 214+ 814B CD E6 86             call Proto_Send
+ 215+ 814E 3E FE                ld a,RESP_ACK
+ 216+ 8150 11 E0 2E             ld de,LINK_TRY
+ 217+ 8153 CD 33 88             call Proto_WaitCmd
+ 218+ 8156 3E 86                ld a,RESP_FTP_START
+ 219+ 8158 CD CD 81             call Link_WaitResult
+ 220+ 815B 38 0F                jr c,.service_fail
+ 221+ 815D 3A 85 89             ld a,(ProtoBuf)
+ 222+ 8160 B7                   or a
+ 223+ 8161 28 09                jr z,.service_fail
+ 224+ 8163 B7                   or a
+ 225+ 8164 C9                   ret
+ 226+ 8165
+ 227+ 8165              .wifi_fail:
+ 228+ 8165 3E 03                ld a,3
+ 229+ 8167 32 21 82             ld (LinkError),a
+ 230+ 816A 37                   scf
+ 231+ 816B C9                   ret
+ 232+ 816C              .service_fail:
+ 233+ 816C 3E 04                ld a,4
+ 234+ 816E 32 21 82             ld (LinkError),a
+ 235+ 8171 37                   scf
+ 236+ 8172 C9                   ret
+ 237+ 8173
+ 238+ 8173              ; Собрать стойкую строку отказа Wi-Fi: сколько байт zifi.ini прочитано с SD и
+ 239+ 8173              ; что ответил ESP. Висит в окне до Esc, поэтому её всегда можно прочитать.
+ 240+ 8173              ; Выход: HL -> строка с нулём.
+ 241+ 8173              Link_BuildFail:
+ 242+ 8173 21 2E 82             ld hl,LinkIniMsg               ; префикс "ini="
+ 243+ 8176 11 4C 82             ld de,LinkFailBuf
+ 244+ 8179 CD 59 A7             call CopyZNoTerm
+ 245+ 817C 2A 76 A7             ld hl,(IniLength)              ; число прочитанных байт
+ 246+ 817F CD 6A 9E             call U16_ToDec
+ 247+ 8182 3E 20                ld a,' '
+ 248+ 8184 12                   ld (de),a
+ 249+ 8185 13                   inc de
+ 250+ 8186                      ; Причина: текст от ESP (0xEE) либо пометка об отсутствии ответа.
+ 251+ 8186 3A 82 88             ld a,(ProtoErr)
+ 252+ 8189 B7                   or a
+ 253+ 818A 21 86 88             ld hl,ProtoErrText
+ 254+ 818D 20 03                jr nz,.copy
+ 255+ 818F 21 33 82             ld hl,LinkNoReply
+ 256+ 8192              .copy:
+ 257+ 8192 CD 59 A7             call CopyZNoTerm
+ 258+ 8195 AF                   xor a
+ 259+ 8196 12                   ld (de),a
+ 260+ 8197 21 4C 82             ld hl,LinkFailBuf
+ 261+ 819A C9                   ret
+ 262+ 819B
+ 263+ 819B              ; Найти в ответе SYS_INFO маркер "FW:" и вернуть HL на текст версии за ним.
+ 264+ 819B              ; Старая Native-сборка присылала "Native C++ native-..."; её служебный префикс
+ 265+ 819B              ; пропускаем, чтобы и без обновления ESP в поле остался один build identifier.
+ 266+ 819B              ; Если маркера нет — HL на строку-заглушку.
+ 267+ 819B              ; Разрушает A/DE.
+ 268+ 819B              Link_FindVersion:
+ 269+ 819B 21 85 89             ld hl,ProtoBuf
+ 270+ 819E              .scan:
+ 271+ 819E 7E                   ld a,(hl)
+ 272+ 819F B7                   or a
+ 273+ 81A0 28 27                jr z,.absent
+ 274+ 81A2 FE 46                cp 'F'
+ 275+ 81A4 20 20                jr nz,.next
+ 276+ 81A6 23                   inc hl
+ 277+ 81A7 7E                   ld a,(hl)
+ 278+ 81A8 FE 57                cp 'W'
+ 279+ 81AA 20 F2                jr nz,.scan            ; после F не W — продолжаем от текущего
+ 280+ 81AC 23                   inc hl
+ 281+ 81AD 7E                   ld a,(hl)
+ 282+ 81AE FE 3A                cp ':'
+ 283+ 81B0 20 EC                jr nz,.scan
+ 284+ 81B2 23                   inc hl                 ; HL на первом символе версии
+ 285+ 81B3 E5                   push hl
+ 286+ 81B4 11 40 82             ld de,LinkNativePrefix
+ 287+ 81B7              .native_prefix:
+ 288+ 81B7 1A                   ld a,(de)
+ 289+ 81B8 B7                   or a
+ 290+ 81B9 28 07                jr z,.native_match
+ 291+ 81BB BE                   cp (hl)
+ 292+ 81BC 20 06                jr nz,.native_miss
+ 293+ 81BE 13                   inc de
+ 294+ 81BF 23                   inc hl
+ 295+ 81C0 18 F5                jr .native_prefix
+ 296+ 81C2              .native_match:
+ 297+ 81C2 D1                   pop de                 ; отбросить сохранённый адрес до префикса
+ 298+ 81C3 C9                   ret
+ 299+ 81C4              .native_miss:
+ 300+ 81C4 E1                   pop hl                 ; другой формат FW: вернуть без изменений
+ 301+ 81C5 C9                   ret
+ 302+ 81C6              .next:
+ 303+ 81C6 23                   inc hl
+ 304+ 81C7 18 D5                jr .scan
+ 305+ 81C9              .absent:
+ 306+ 81C9 21 CE 86             ld hl,UiFirmwareSilent
+ 307+ 81CC C9                   ret
+ 308+ 81CD
+ 309+ 81CD              ; Ждать ответ A столько, сколько потребуется. Никаких пределов по времени:
+ 310+ 81CD              ; выход только по самому ответу либо по молчанию ESP на пинги.
+ 311+ 81CD              ; Пока ESP занят (например, подключается к сети), наши пинги копятся в его
+ 312+ 81CD              ; приёмном буфере и получают READY сразу после освобождения — счётчик молчания
+ 313+ 81CD              ; сбрасывается, и ожидание продолжается.
+ 314+ 81CD              ; Выход: CF=0 — ответ получен, CF=1 — ESP не отвечает даже на пинг.
+ 315+ 81CD              Link_WaitResult:
+ 316+ 81CD 32 22 82             ld (LinkWant),a
+ 317+ 81D0 3E 0F                ld a,LINK_SILENCE
+ 318+ 81D2 32 23 82             ld (LinkSilence),a
+ 319+ 81D5              .outer:
+ 320+ 81D5 06 0A                ld b,LINK_PROBE
+ 321+ 81D7              .wait:
+ 322+ 81D7 C5                   push bc
+ 323+ 81D8 3A 22 82             ld a,(LinkWant)
+ 324+ 81DB 11 E0 2E             ld de,LINK_TRY
+ 325+ 81DE CD 33 88             call Proto_WaitCmd
+ 326+ 81E1 C1                   pop bc
+ 327+ 81E2 D0                   ret nc                           ; пришёл нужный ответ
+ 328+ 81E3 10 F2                djnz .wait
+ 329+ 81E5
+ 330+ 81E5                      ; Ответа пока нет — спросить, жив ли ESP.
+ 331+ 81E5 3E 04                ld a,CMD_PING
+ 332+ 81E7 CD 39 87             call Proto_SendEmpty
+ 333+ 81EA 3E F0                ld a,RESP_READY
+ 334+ 81EC 11 E0 2E             ld de,LINK_TRY
+ 335+ 81EF CD 33 88             call Proto_WaitCmd
+ 336+ 81F2 38 07                jr c,.silent
+ 337+ 81F4 3E 0F                ld a,LINK_SILENCE                ; отозвался — ждём дальше
+ 338+ 81F6 32 23 82             ld (LinkSilence),a
+ 339+ 81F9 18 DA                jr .outer
+ 340+ 81FB              .silent:
+ 341+ 81FB 21 23 82             ld hl,LinkSilence
+ 342+ 81FE 35                   dec (hl)
+ 343+ 81FF 20 D4                jr nz,.outer
+ 344+ 8201 37                   scf
+ 345+ 8202 C9                   ret
+ 346+ 8203
+ 347+ 8203              ; Попросить ESP закрыть оба storage-listener. Ответ не критичен при выходе.
+ 348+ 8203              Link_Stop:
+ 349+ 8203 3E 07                ld a,CMD_FTP_STOP
+ 350+ 8205 CD 39 87             call Proto_SendEmpty
+ 351+ 8208 3E FE                ld a,RESP_ACK
+ 352+ 820A 11 E0 2E             ld de,LINK_TRY
+ 353+ 820D C3 33 88             jp Proto_WaitCmd
+ 354+ 8210
+ 355+ 8210              ; --- обслуживание файловых запросов -----------------------------------------
+ 356+ 8210
+ 357+ 8210              ; Разобрать всё, что уже пришло от ESP, и ответить на файловые запросы WebDAV.
+ 358+ 8210              ; События companion FTP и доклад #EE не требуют ответа и пропускаются.
+ 359+ 8210              Vfs_Serve:
+ 360+ 8210 CD 42 87             call Proto_Poll
+ 361+ 8213 D0                   ret nc                           ; пакетов больше нет
+ 362+ 8214 FE 60                cp EVT_FTP_CLIENT
+ 363+ 8216 28 F8                jr z,Vfs_Serve
+ 364+ 8218 FE 61                cp EVT_FTP_COMMAND
+ 365+ 821A 28 F4                jr z,Vfs_Serve
+ 366+ 821C CD 85 8D             call Vfs_Dispatch
+ 367+ 821F 18 EF                jr Vfs_Serve
+ 368+ 8221
+ 369+ 8221              ; --- данные ------------------------------------------------------------------
+ 370+ 8221
+ 371+ 8221 00           LinkError:      db 0
+ 372+ 8222 00           LinkWant:       db 0
+ 373+ 8223 00           LinkSilence:    db 0                     ; счётчик пингов без ответа
+ 374+ 8224              ; Тело совместимой команды FTP_START: порт companion FTP, затем его логин и
+ 375+ 8224              ; пароль. WebDAV всегда слушает отдельный фиксированный порт 80.
+ 376+ 8224              LinkServiceStart:
+ 377+ 8224              LinkCompanionFtpPort:
+ 378+ 8224 15 00                        dw 21
+ 379+ 8226 7A 78 00                     db "zx",0                ; логин
+ 380+ 8229 7A 78 00                     db "zx",0                ; пароль
+ 381+ 822C              LinkServiceStartLen equ $-LinkServiceStart
+ 382+ 822C 50 00        LinkWebDavPort: dw 80
+ 383+ 822E 69 6E 69 3D  LinkIniMsg:     db "ini=",0
+ 383+ 8232 00
+ 384+ 8233 6E 6F 20 45  LinkNoReply:    db "no ESP reply",0
+ 384+ 8237 53 50 20 72
+ 384+ 823B 65 70 6C 79
+ 384+ 823F 00
+ 385+ 8240 4E 61 74 69  LinkNativePrefix: db "Native C++ ",0
+ 385+ 8244 76 65 20 43
+ 385+ 8248 2B 2B 20 00
+ 386+ 824C 00 00 00...  LinkFailBuf:    ds 80
+ 387+ 829C 00 00 00 00  LocalIp:        ds 4                     ; IP, выданный роутером (его печатает окно)
+ 388+ 82A0
+ 389+ 82A0                      INCLUDE "ui.asm"
+# file opened: ui.asm
+   1++82A0              ; Текстовое окно состояния для Wild Commander.
+   2++82A0              ;
+   3++82A0              ; UiText — готовый шаблон с полями фиксированной ширины. Обновление состояния
+   4++82A0              ; меняет байты прямо в шаблоне, после чего WC_TXTPR перерисовывает всё окно.
+   5++82A0              ; Такой подход не требует хранить координаты каждой строки и предсказуемо работает
+   6++82A0              ; с кодировкой экрана Wild Commander.
+   7++82A0
+   8++82A0              UI_FIELD_STATUS equ 30
+   9++82A0              UI_FIELD_IP     equ 32
+  10++82A0              UI_FIELD_FW     equ 30
+  11++82A0              UI_FIELD_PORT   equ 5
+  12++82A0
+  13++82A0              ; Создать окно, сохранить закрываемую им область экрана и заполнить динамические
+  14++82A0              ; поля начальными значениями.
+  15++82A0              Ui_Open:
+  16++82A0 DD 21 26 83          ld ix,WebDavWindow
+  17++82A4 CD 5F AA             call WC_PRWOW
+  18++82A7 21 C1 86             ld hl,UiFirmwareUnknown
+  19++82AA CD C6 82             call Ui_SetFirmware
+  20++82AD CD EC 82             call Ui_BuildPort
+  21++82B0 C9                   ret
+  22++82B1
+  23++82B1              ; Перерисовать содержимое окна с позиции (1,1) относительно его клиентской части.
+  24++82B1              Ui_Draw:
+  25++82B1 DD 21 26 83          ld ix,WebDavWindow
+  26++82B5 21 4F 83             ld hl,UiText
+  27++82B8 11 01 01             ld de,#0101
+  28++82BB C3 69 AA             jp WC_TXTPR
+  29++82BE
+  30++82BE              ; HL — нуль-терминированная строка нового состояния.
+  31++82BE              Ui_SetStatus:
+  32++82BE 11 85 83             ld de,UiStatusField
+  33++82C1 06 1E                ld b,UI_FIELD_STATUS
+  34++82C3 C3 CE 82             jp Ui_CopyField
+  35++82C6
+  36++82C6              ; HL — строка версии MicroPython либо явная пометка об отсутствии SYS_INFO.
+  37++82C6              Ui_SetFirmware:
+  38++82C6 11 E7 83             ld de,UiFirmwareField
+  39++82C9 06 1E                ld b,UI_FIELD_FW
+  40++82CB C3 CE 82             jp Ui_CopyField
+  41++82CE
+  42++82CE              ; HL — исходная строка с нулём, DE — поле, B — ширина поля.
+  43++82CE              Ui_CopyField:
+  44++82CE E5                   push hl
+  45++82CF D5                   push de
+  46++82D0 C5                   push bc
+  47++82D1 3E 20                ld a,' '
+  48++82D3              .clear:
+  49++82D3 12                   ld (de),a
+  50++82D4 13                   inc de
+  51++82D5 10 FC                djnz .clear
+  52++82D7 C1                   pop bc
+  53++82D8 D1                   pop de
+  54++82D9 E1                   pop hl
+  55++82DA              .copy:
+  56++82DA 78                   ld a,b
+  57++82DB B7                   or a
+  58++82DC C8                   ret z
+  59++82DD 7E                   ld a,(hl)
+  60++82DE B7                   or a
+  61++82DF C8                   ret z
+  62++82E0 FE 20                cp 32
+  63++82E2 30 02                jr nc,.printable
+  64++82E4 3E 2E                ld a,'.'
+  65++82E6              .printable:
+  66++82E6 12                   ld (de),a
+  67++82E7 13                   inc de
+  68++82E8 23                   inc hl
+  69++82E9 05                   dec b
+  70++82EA 18 EE                jr .copy
+  71++82EC
+  72++82EC              ; Перевести фиксированный порт WebDAV в десятичный текст без ведущих нулей.
+  73++82EC              Ui_BuildPort:
+  74++82EC 11 D7 83             ld de,UiPortField
+  75++82EF 06 05                ld b,UI_FIELD_PORT
+  76++82F1 3E 20                ld a,' '
+  77++82F3              .clear:
+  78++82F3 12                   ld (de),a
+  79++82F4 13                   inc de
+  80++82F5 10 FC                djnz .clear
+  81++82F7 11 D7 83             ld de,UiPortField
+  82++82FA 2A 2C 82             ld hl,(LinkWebDavPort)
+  83++82FD C3 6A 9E             jp U16_ToDec
+  84++8300
+  85++8300              ; Собрать отображаемый IPv4 без схемы и порта. Поле предварительно очищается
+  86++8300              ; пробелами, чтобы короткий новый адрес не оставил хвост старого.
+  87++8300              ;
+  88++8300              ; ВАЖНО: LocalIp — это ЧЕТЫРЕ ДВОИЧНЫХ БАЙТА от ESP, а не строка. Прежний код
+  89++8300              ; копировал их через CopyZNoTerm, то есть до первого нулевого байта: он вылетал
+  90++8300              ; за пределы четырёх байт, гнал мусор в поле, переполнял его и затирал чужую
+  91++8300              ; память (мусор на экране и следы после выхода из плагина). Теперь каждый октет
+  92++8300              ; переводится в десятичный текст явно.
+  93++8300              Ui_BuildIp:
+  94++8300 11 AD 83             ld de,UiIpField
+  95++8303 06 20                ld b,UI_FIELD_IP
+  96++8305 3E 20                ld a,' '
+  97++8307              .clear:
+  98++8307 12                   ld (de),a
+  99++8308 13                   inc de
+ 100++8309 10 FC                djnz .clear
+ 101++830B 11 AD 83             ld de,UiIpField
+ 102++830E 21 9C 82             ld hl,LocalIp
+ 103++8311 06 04                ld b,4                         ; четыре октета через точку
+ 104++8313              .octet:
+ 105++8313 C5                   push bc
+ 106++8314 E5                   push hl
+ 107++8315 6E                   ld l,(hl)
+ 108++8316 26 00                ld h,0
+ 109++8318 CD 6A 9E             call U16_ToDec                 ; DE сдвигается за записанные цифры
+ 110++831B E1                   pop hl
+ 111++831C C1                   pop bc
+ 112++831D 23                   inc hl
+ 113++831E 05                   dec b
+ 114++831F C8                   ret z
+ 115++8320 3E 2E                ld a,'.'
+ 116++8322 12                   ld (de),a
+ 117++8323 13                   inc de
+ 118++8324 18 ED                jr .octet
+ 119++8326
+ 120++8326              ; Дескриптор окна формата Wild Commander. Текст не привязан к дескриптору:
+ 121++8326              ; содержимое печатается отдельно через TXTPR, а RRESB восстанавливает фон.
+ 122++8326              WebDavWindow:
+ 123++8326 81                   db #81                         ; тень и рамка стиля 1
+ 124++8327 00                   db 0
+ 125++8328 0D 05                db 13,5                        ; координаты X,Y
+ 126++832A 34 13                db 52,19                       ; ширина и высота
+ 127++832C 17                   db #17                         ; синий фон, ярко-белые символы
+ 128++832D 00                   db 0
+ 129++832E 00 00                dw 0
+ 130++8330 00 00                db 0,0
+ 131++8332 38 83                dw UiHeader
+ 132++8334 00 00                dw 0
+ 133++8336 00 00                dw 0                           ; содержимое выводится через TXTPR
+ 134++8338
+ 135++8338              UiHeader:
+ 136++8338 0E 09 20 5A          db #0E,9," ZiFi WebDAV Server ",0
+ 136++833C 69 46 69 20
+ 136++8340 57 65 62 44
+ 136++8344 41 56 20 53
+ 136++8348 65 72 76 65
+ 136++834C 72 20 00
+ 137++834F
+ 138++834F              UiText:
+ 139++834F 0E 57 65 62          db #0E,"WebDAV server for ZX Evolution / TS-Config",#0D,#0D
+ 139++8353 44 41 56 20
+ 139++8357 73 65 72 76
+ 139++835B 65 72 20 66
+ 139++835F 6F 72 20 5A
+ 139++8363 58 20 45 76
+ 139++8367 6F 6C 75 74
+ 139++836B 69 6F 6E 20
+ 139++836F 2F 20 54 53
+ 139++8373 2D 43 6F 6E
+ 139++8377 66 69 67 0D
+ 139++837B 0D
+ 140++837C 53 74 61 74          db "Status : "
+ 140++8380 75 73 20 3A
+ 140++8384 20
+ 141++8385              UiStatusField:
+ 142++8385 20 20 20...          ds UI_FIELD_STATUS,' '
+ 143++83A3 0D                   db #0D
+ 144++83A4 49 50 20 20          db "IP     : "
+ 144++83A8 20 20 20 3A
+ 144++83AC 20
+ 145++83AD              UiIpField:
+ 146++83AD 20 20 20...          ds UI_FIELD_IP,' '
+ 147++83CD 0D                   db #0D
+ 148++83CE 50 6F 72 74          db "Port   : "
+ 148++83D2 20 20 20 3A
+ 148++83D6 20
+ 149++83D7              UiPortField:
+ 150++83D7 20 20 20...          ds UI_FIELD_PORT,' '
+ 151++83DC 0D                   db #0D
+ 152++83DD 46 69 72 6D          db "Firmware: "
+ 152++83E1 77 61 72 65
+ 152++83E5 3A 20
+ 153++83E7              UiFirmwareField:
+ 154++83E7 20 20 20...          ds UI_FIELD_FW,' '
+ 155++8405 0D 0D                db #0D,#0D
+ 156++8407 52 6F 6F 74          db "Root   : /  (whole selected SD card)",#0D
+ 156++840B 20 20 20 3A
+ 156++840F 20 2F 20 20
+ 156++8413 28 77 68 6F
+ 156++8417 6C 65 20 73
+ 156++841B 65 6C 65 63
+ 156++841F 74 65 64 20
+ 156++8423 53 44 20 63
+ 156++8427 61 72 64 29
+ 156++842B 0D
+ 157++842C 41 63 63 65          db "Access : read / write",#0D
+ 157++8430 73 73 20 3A
+ 157++8434 20 72 65 61
+ 157++8438 64 20 2F 20
+ 157++843C 77 72 69 74
+ 157++8440 65 0D
+ 158++8442 4D 65 74 68          db "Methods: PROPFIND GET HEAD PUT DELETE MKCOL",#0D
+ 158++8446 6F 64 73 3A
+ 158++844A 20 50 52 4F
+ 158++844E 50 46 49 4E
+ 158++8452 44 20 47 45
+ 158++8456 54 20 48 45
+ 158++845A 41 44 20 50
+ 158++845E 55 54 20 44
+ 158++8462 45 4C 45 54
+ 158++8466 45 20 4D 4B
+ 158++846A 43 4F 4C 0D
+ 159++846E 41 75 74 68          db "Auth   : none (trusted local network only)",#0D
+ 159++8472 20 20 20 3A
+ 159++8476 20 6E 6F 6E
+ 159++847A 65 20 28 74
+ 159++847E 72 75 73 74
+ 159++8482 65 64 20 6C
+ 159++8486 6F 63 61 6C
+ 159++848A 20 6E 65 74
+ 159++848E 77 6F 72 6B
+ 159++8492 20 6F 6E 6C
+ 159++8496 79 29 0D
+ 160++8499 43 6F 6D 70          db "Compat : companion FTP listener on port 21",#0D
+ 160++849D 61 74 20 3A
+ 160++84A1 20 63 6F 6D
+ 160++84A5 70 61 6E 69
+ 160++84A9 6F 6E 20 46
+ 160++84AD 54 50 20 6C
+ 160++84B1 69 73 74 65
+ 160++84B5 6E 65 72 20
+ 160++84B9 6F 6E 20 70
+ 160++84BD 6F 72 74 20
+ 160++84C1 32 31 0D
+ 161++84C4 0D 0D                db #0D,#0D
+ 162++84C6 0E 45 53 43          db #0E,"ESC - stop server and return to WC",0
+ 162++84CA 20 2D 20 73
+ 162++84CE 74 6F 70 20
+ 162++84D2 73 65 72 76
+ 162++84D6 65 72 20 61
+ 162++84DA 6E 64 20 72
+ 162++84DE 65 74 75 72
+ 162++84E2 6E 20 74 6F
+ 162++84E6 20 57 43 00
+ 163++84EA
+ 164++84EA 52 65 61 64  UiStageConfig:     db "Reading /zifi/zifi.ini",0
+ 164++84EE 69 6E 67 20
+ 164++84F2 2F 7A 69 66
+ 164++84F6 69 2F 7A 69
+ 164++84FA 66 69 2E 69
+ 164++84FE 6E 69 00
+ 165++8501 44 65 74 65  UiStageZifi:       db "Detecting ZiFi",0
+ 165++8505 63 74 69 6E
+ 165++8509 67 20 5A 69
+ 165++850D 46 69 00
+ 166++8510 57 61 69 74  UiStageWifiSync:   db "Waiting for ESP (READY)",0
+ 166++8514 69 6E 67 20
+ 166++8518 66 6F 72 20
+ 166++851C 45 53 50 20
+ 166++8520 28 52 45 41
+ 166++8524 44 59 29 00
+ 167++8528 43 6F 6E 6E  UiStageWifiJoin:   db "Connecting to Wi-Fi",0
+ 167++852C 65 63 74 69
+ 167++8530 6E 67 20 74
+ 167++8534 6F 20 57 69
+ 167++8538 2D 46 69 00
+ 168++853C 57 61 69 74  UiStageDhcp:       db "Waiting for IP address",0
+ 168++8540 69 6E 67 20
+ 168++8544 66 6F 72 20
+ 168++8548 49 50 20 61
+ 168++854C 64 64 72 65
+ 168++8550 73 73 00
+ 169++8553 53 74 61 72  UiStageWebDav:     db "Starting WebDAV listener",0
+ 169++8557 74 69 6E 67
+ 169++855B 20 57 65 62
+ 169++855F 44 41 56 20
+ 169++8563 6C 69 73 74
+ 169++8567 65 6E 65 72
+ 169++856B 00
+ 170++856C 4C 69 73 74  UiStageListening:  db "Listening",0
+ 170++8570 65 6E 69 6E
+ 170++8574 67 00
+ 171++8576 53 74 6F 70  UiStageStopping:   db "Stopping",0
+ 171++857A 70 69 6E 67
+ 171++857E 00
+ 172++857F 45 52 52 4F  UiErrorSd:         db "ERROR: no readable SD volume",0
+ 172++8583 52 3A 20 6E
+ 172++8587 6F 20 72 65
+ 172++858B 61 64 61 62
+ 172++858F 6C 65 20 53
+ 172++8593 44 20 76 6F
+ 172++8597 6C 75 6D 65
+ 172++859B 00
+ 173++859C 45 52 52 4F  UiErrorDir:        db "ERROR: /zifi directory missing",0
+ 173++85A0 52 3A 20 2F
+ 173++85A4 7A 69 66 69
+ 173++85A8 20 64 69 72
+ 173++85AC 65 63 74 6F
+ 173++85B0 72 79 20 6D
+ 173++85B4 69 73 73 69
+ 173++85B8 6E 67 00
+ 174++85BB 45 52 52 4F  UiErrorIni:        db "ERROR: /zifi/zifi.ini missing",0
+ 174++85BF 52 3A 20 2F
+ 174++85C3 7A 69 66 69
+ 174++85C7 2F 7A 69 66
+ 174++85CB 69 2E 69 6E
+ 174++85CF 69 20 6D 69
+ 174++85D3 73 73 69 6E
+ 174++85D7 67 00
+ 175++85D9 45 52 52 4F  UiErrorConfig:     db "ERROR: invalid zifi.ini",0
+ 175++85DD 52 3A 20 69
+ 175++85E1 6E 76 61 6C
+ 175++85E5 69 64 20 7A
+ 175++85E9 69 66 69 2E
+ 175++85ED 69 6E 69 00
+ 176++85F1 45 52 52 4F  UiErrorSsid:       db "ERROR: SSID missing or empty",0
+ 176++85F5 52 3A 20 53
+ 176++85F9 53 49 44 20
+ 176++85FD 6D 69 73 73
+ 176++8601 69 6E 67 20
+ 176++8605 6F 72 20 65
+ 176++8609 6D 70 74 79
+ 176++860D 00
+ 177++860E 45 52 52 4F  UiErrorPassword:   db "ERROR: password key missing",0
+ 177++8612 52 3A 20 70
+ 177++8616 61 73 73 77
+ 177++861A 6F 72 64 20
+ 177++861E 6B 65 79 20
+ 177++8622 6D 69 73 73
+ 177++8626 69 6E 67 00
+ 178++862A 45 52 52 4F  UiErrorNoZifi:     db "ERROR: ZiFi not detected",0
+ 178++862E 52 3A 20 5A
+ 178++8632 69 46 69 20
+ 178++8636 6E 6F 74 20
+ 178++863A 64 65 74 65
+ 178++863E 63 74 65 64
+ 178++8642 00
+ 179++8643 45 52 52 4F  UiErrorWifi:       db "ERROR: Wi-Fi connection failed",0
+ 179++8647 52 3A 20 57
+ 179++864B 69 2D 46 69
+ 179++864F 20 63 6F 6E
+ 179++8653 6E 65 63 74
+ 179++8657 69 6F 6E 20
+ 179++865B 66 61 69 6C
+ 179++865F 65 64 00
+ 180++8662 45 52 52 4F  UiErrorIp:         db "ERROR: no DHCP IP address",0
+ 180++8666 52 3A 20 6E
+ 180++866A 6F 20 44 48
+ 180++866E 43 50 20 49
+ 180++8672 50 20 61 64
+ 180++8676 64 72 65 73
+ 180++867A 73 00
+ 181++867C 45 52 52 4F  UiErrorServer:     db "ERROR: FTP/WebDAV start failed",0
+ 181++8680 52 3A 20 46
+ 181++8684 54 50 2F 57
+ 181++8688 65 62 44 41
+ 181++868C 56 20 73 74
+ 181++8690 61 72 74 20
+ 181++8694 66 61 69 6C
+ 181++8698 65 64 00
+ 182++869B 45 52 52 4F  UiErrorFirmware:   db "ERROR: ESP does not answer (no READY)",0
+ 182++869F 52 3A 20 45
+ 182++86A3 53 50 20 64
+ 182++86A7 6F 65 73 20
+ 182++86AB 6E 6F 74 20
+ 182++86AF 61 6E 73 77
+ 182++86B3 65 72 20 28
+ 182++86B7 6E 6F 20 52
+ 182++86BB 45 41 44 59
+ 182++86BF 29 00
+ 183++86C1 64 65 74 65  UiFirmwareUnknown: db "detecting...",0
+ 183++86C5 63 74 69 6E
+ 183++86C9 67 2E 2E 2E
+ 183++86CD 00
+ 184++86CE 45 53 50 20  UiFirmwareSilent:  db "ESP silent: no SYS_INFO",0
+ 184++86D2 73 69 6C 65
+ 184++86D6 6E 74 3A 20
+ 184++86DA 6E 6F 20 53
+ 184++86DE 59 53 5F 49
+ 184++86E2 4E 46 4F 00
+ 185++86E6
+# file closed: ui.asm
+ 390+ 86E6                      INCLUDE "proto.asm"
+# file opened: C:\Users\�������������\Desktop\WC\ZiFi ESP-01S\WebDAV Server\..\..\ZiFi Micro Python\Firmware\src/proto.asm
+   1++86E6              ; Двоичный обмен с ESP (MicroPython) вместо текстовых AT-команд.
+   2++86E6              ;
+   3++86E6              ; Формат пакета одинаков в обе стороны:
+   4++86E6              ;   [SYNC=#5A][CMD][LEN_L][LEN_H][DATA…][CSUM]  — поля пакета по порядку
+   5++86E6              ;   CSUM = XOR байта CMD со всеми последующими байтами (LEN_L, LEN_H, DATA).
+   6++86E6              ;
+   7++86E6              ; Почему так, а не AT: разбор асинхронного текста ESP ("+IPD,…", "<id>,CONNECT",
+   8++86E6              ; "CLOSED", приглашение '>') на Z80 — источник постоянных ошибок и зависаний.
+   9++86E6              ; Здесь длина известна заранее, двоичные данные не нуждаются в экранировании, а
+  10++86E6              ; CR/LF и нули внутри payload безопасны сами по себе.
+  11++86E6              ;
+  12++86E6              ; ESP не пишет в линию по своей инициативе: он либо отвечает на наш пакет, либо
+  13++86E6              ; присылает файловый запрос, когда обслуживает FTP-клиента.
+  14++86E6
+  15++86E6              PROTO_SYNC      equ #5A
+  16++86E6              PROTO_MAX       equ 1024                ; предел payload, как и на стороне ESP
+  17++86E6
+  18++86E6              CMD_ECHO        equ #00
+  19++86E6              CMD_WIFI_INI    equ #03                 ; отдать zifi.ini целиком, разбирает ESP
+  20++86E6              CMD_PING        equ #04
+  21++86E6              CMD_GET_STEP    equ #05
+  22++86E6              CMD_FTP_START   equ #06
+  23++86E6              CMD_FTP_STOP    equ #07
+  24++86E6              CMD_UPDATE_START equ #08
+  25++86E6              CMD_UPDATE_STOP equ #09
+  26++86E6              CMD_SYS_RESET   equ #0F
+  27++86E6              CMD_SYS_INFO    equ #02
+  28++86E6              CMD_NET_IPCONFIG equ #21               ; текущие IP, маска, шлюз, DNS
+  29++86E6              CMD_NET_NTP     equ #22                ; точное время; ESP уже учла time: из ini
+  30++86E6              ; TCP-клиент: подключиться, отправить, забрать порцию, закрыть. Данные тянет
+  31++86E6              ; Z80 — приёмная очередь ZiFi всего 256 байт, и непрошеный поток её переполнит.
+  32++86E6              CMD_NET_OPEN    equ #10                ; адрес,0,порт LE16 (без порта — 80)
+  33++86E6              CMD_NET_SEND    equ #11                ; байты как есть, обычно HTTP-запрос
+  34++86E6              CMD_NET_RECV    equ #12                ; сколько байт максимум, LE16
+  35++86E6              CMD_NET_CLOSE   equ #13
+  36++86E6              ; Готовый запрос GET: ESP подключается, отправляет запрос и отбрасывает
+  37++86E6              ; заголовок ответа. Z80 получает только тело — ни склейки текста запроса, ни
+  38++86E6              ; посимвольного поиска CR/LF/CR/LF на нём больше нет.
+  39++86E6              CMD_NET_HTTP_GET equ #14               ; адрес,0,порт LE16,путь,0
+  40++86E6              CMD_NET_PING    equ #20                ; ICMP-эхо: имя узла с нулём на конце
+  41++86E6              EVT_FTP_CLIENT  equ #60
+  42++86E6              EVT_FTP_COMMAND equ #61
+  43++86E6
+  44++86E6              RESP_SYS_INFO   equ #82
+  45++86E6              RESP_WIFI_INI   equ #83
+  46++86E6              RESP_GET_STEP   equ #85                 ; метка шага и текст последней ошибки
+  47++86E6              RESP_FTP_START  equ #86
+  48++86E6              RESP_FTP_STOP   equ #87
+  49++86E6              RESP_UPDATE_START equ #88
+  50++86E6              RESP_UPDATE_STOP equ #89
+  51++86E6              RESP_NET_IPCONFIG equ #A0
+  52++86E6              RESP_NET_NTP    equ #A2                ; ГГГГММДДЧЧММСС, 14 символов ASCII
+  53++86E6              RESP_NET_OPEN   equ #90
+  54++86E6              RESP_NET_SEND   equ #91
+  55++86E6              ; Первый байт: 0 — порция (пустая значит «данных пока нет, спроси снова»),
+  56++86E6              ; 1 — сервер закрыл соединение. Путать нельзя: файл оборвётся на середине.
+  57++86E6              RESP_NET_RECV   equ #92
+  58++86E6              RESP_NET_CLOSE  equ #93
+  59++86E6              ; Признак, код ответа HTTP (LE16) и длина тела (LE32, ноль — сервер не назвал).
+  60++86E6              RESP_NET_HTTP_GET equ #94
+  61++86E6              ; Признак ответа плюс время отклика в миллисекундах, LE16.
+  62++86E6              RESP_NET_PING   equ #A1
+  63++86E6              RESP_READY      equ #F0
+  64++86E6              RESP_ERROR      equ #EE                 ; доклад ESP об исключении
+  65++86E6              RESP_ACK        equ #FE
+  66++86E6
+  67++86E6              ; --- передача ---------------------------------------------------------------
+  68++86E6
+  69++86E6              ; Отправить пакет: A=CMD, HL=данные, BC=длина.
+  70++86E6              ; Разрушает A/BC/DE/HL. Тайм-аут очереди передачи обрабатывает ZiFi_PutChar.
+  71++86E6              Proto_Send:
+  72++86E6 32 72 88             ld (ProtoCmd),a
+  73++86E9 22 73 88             ld (ProtoPtr),hl
+  74++86EC ED 43 75 88          ld (ProtoLen),bc
+  75++86F0 AF                   xor a
+  76++86F1 32 77 88             ld (ProtoCsum),a
+  77++86F4
+  78++86F4 3E 5A                ld a,PROTO_SYNC                 ; SYNC в контрольную сумму не входит
+  79++86F6 CD 1B AA             call ZiFi_PutChar
+  80++86F9 D8                   ret c
+  81++86FA 3A 72 88             ld a,(ProtoCmd)
+  82++86FD CD 2D 87             call Proto_PutSum
+  83++8700 D8                   ret c
+  84++8701 3A 75 88             ld a,(ProtoLen)
+  85++8704 CD 2D 87             call Proto_PutSum
+  86++8707 D8                   ret c
+  87++8708 3A 76 88             ld a,(ProtoLen+1)
+  88++870B CD 2D 87             call Proto_PutSum
+  89++870E D8                   ret c
+  90++870F
+  91++870F 2A 73 88             ld hl,(ProtoPtr)
+  92++8712 ED 4B 75 88          ld bc,(ProtoLen)
+  93++8716              .body:
+  94++8716 78                   ld a,b
+  95++8717 B1                   or c
+  96++8718 28 0D                jr z,.finish
+  97++871A 7E                   ld a,(hl)
+  98++871B E5                   push hl
+  99++871C C5                   push bc
+ 100++871D CD 2D 87             call Proto_PutSum
+ 101++8720 C1                   pop bc
+ 102++8721 E1                   pop hl
+ 103++8722 D8                   ret c
+ 104++8723 23                   inc hl
+ 105++8724 0B                   dec bc
+ 106++8725 18 EF                jr .body
+ 107++8727              .finish:
+ 108++8727 3A 77 88             ld a,(ProtoCsum)
+ 109++872A C3 1B AA             jp ZiFi_PutChar
+ 110++872D
+ 111++872D              ; Отправить байт из A и учесть его в контрольной сумме.
+ 112++872D              Proto_PutSum:
+ 113++872D 5F                   ld e,a
+ 114++872E 3A 77 88             ld a,(ProtoCsum)
+ 115++8731 AB                   xor e
+ 116++8732 32 77 88             ld (ProtoCsum),a
+ 117++8735 7B                   ld a,e
+ 118++8736 C3 1B AA             jp ZiFi_PutChar
+ 119++8739
+ 120++8739              ; Отправить пакет без данных: A=CMD.
+ 121++8739              Proto_SendEmpty:
+ 122++8739 21 00 00             ld hl,0
+ 123++873C 01 00 00             ld bc,0
+ 124++873F C3 E6 86             jp Proto_Send
+ 125++8742
+ 126++8742              ; --- приём ------------------------------------------------------------------
+ 127++8742
+ 128++8742              ; Неблокирующий разбор: ZiFi читается через INIR-порции до #BF байт, после чего
+ 129++8742              ; пакет собирается из RAM. Пакет отдаётся только целиком и только с верной
+ 130++8742              ; контрольной суммой; битый или слишком длинный молча отбрасывается.
+ 131++8742              ; Выход: CF=1 и A=CMD — пакет готов (payload в ProtoBuf, длина в ProtoRxLen);
+ 132++8742              ;        CF=0 — данных пока недостаточно.
+ 133++8742              Proto_Poll:
+ 134++8742 CD FD 87             call Proto_GetByte
+ 135++8745 D0                   ret nc                          ; очередь пуста — пакета нет
+ 136++8746 5F                   ld e,a                          ; E = принятый байт
+ 137++8747 3A 78 88             ld a,(ProtoState)
+ 138++874A
+ 139++874A B7                   or a
+ 140++874B 20 0E                jr nz,.st1
+ 141++874D 7B                   ld a,e                          ; ждём SYNC, мусор вне пакета пропускаем
+ 142++874E FE 5A                cp PROTO_SYNC
+ 143++8750 C2 42 87             jp nz,Proto_Poll
+ 144++8753 3E 01                ld a,1
+ 145++8755 32 78 88             ld (ProtoState),a
+ 146++8758 C3 42 87             jp Proto_Poll
+ 147++875B
+ 148++875B              .st1:
+ 149++875B 3D                   dec a
+ 150++875C 20 16                jr nz,.st2
+ 151++875E 7B                   ld a,e                          ; команда
+ 152++875F 32 79 88             ld (ProtoRxCmd),a
+ 153++8762 AF                   xor a
+ 154++8763 32 80 88             ld (ProtoCsumTmp),a
+ 155++8766 3A 79 88             ld a,(ProtoRxCmd)
+ 156++8769 32 80 88             ld (ProtoCsumTmp),a             ; сумма начинается с CMD
+ 157++876C 3E 02                ld a,2
+ 158++876E 32 78 88             ld (ProtoState),a
+ 159++8771 C3 42 87             jp Proto_Poll
+ 160++8774
+ 161++8774              .st2:
+ 162++8774 3D                   dec a
+ 163++8775 20 0F                jr nz,.st3
+ 164++8777 7B                   ld a,e                          ; младший байт длины
+ 165++8778 32 7A 88             ld (ProtoRxLen),a
+ 166++877B CD 22 88             call Proto_AddCsum
+ 167++877E 3E 03                ld a,3
+ 168++8780 32 78 88             ld (ProtoState),a
+ 169++8783 C3 42 87             jp Proto_Poll
+ 170++8786
+ 171++8786              .st3:
+ 172++8786 3D                   dec a
+ 173++8787 20 37                jr nz,.st4
+ 174++8789 7B                   ld a,e                          ; старший байт длины
+ 175++878A 32 7B 88             ld (ProtoRxLen+1),a
+ 176++878D CD 22 88             call Proto_AddCsum
+ 177++8790 21 85 89             ld hl,ProtoBuf
+ 178++8793 22 7C 88             ld (ProtoRxPtr),hl
+ 179++8796 21 00 00             ld hl,0
+ 180++8799 22 7E 88             ld (ProtoRxCount),hl
+ 181++879C                      ; Длиннее буфера пакет быть не может: ESP держит тот же предел.
+ 182++879C 2A 7A 88             ld hl,(ProtoRxLen)
+ 183++879F 01 00 04             ld bc,PROTO_MAX
+ 184++87A2 B7                   or a
+ 185++87A3 ED 42                sbc hl,bc
+ 186++87A5 28 08                jr z,.len_ok
+ 187++87A7 38 06                jr c,.len_ok
+ 188++87A9 CD 28 88             call Proto_ResetRx              ; невозможная длина — пакет игнорируем
+ 189++87AC C3 42 87             jp Proto_Poll
+ 190++87AF              .len_ok:
+ 191++87AF 2A 7A 88             ld hl,(ProtoRxLen)
+ 192++87B2 7C                   ld a,h
+ 193++87B3 B5                   or l
+ 194++87B4 3E 04                ld a,4
+ 195++87B6 20 02                jr nz,.set
+ 196++87B8 3E 05                ld a,5                          ; данных нет — сразу сумма
+ 197++87BA              .set:
+ 198++87BA 32 78 88             ld (ProtoState),a
+ 199++87BD C3 42 87             jp Proto_Poll
+ 200++87C0
+ 201++87C0              .st4:
+ 202++87C0 3D                   dec a
+ 203++87C1 20 29                jr nz,.st5
+ 204++87C3 2A 7C 88             ld hl,(ProtoRxPtr)              ; байт данных
+ 205++87C6 73                   ld (hl),e
+ 206++87C7 23                   inc hl
+ 207++87C8 22 7C 88             ld (ProtoRxPtr),hl
+ 208++87CB 7B                   ld a,e
+ 209++87CC CD 22 88             call Proto_AddCsum
+ 210++87CF 2A 7E 88             ld hl,(ProtoRxCount)
+ 211++87D2 23                   inc hl
+ 212++87D3 22 7E 88             ld (ProtoRxCount),hl
+ 213++87D6 ED 4B 7A 88          ld bc,(ProtoRxLen)
+ 214++87DA 7C                   ld a,h
+ 215++87DB B8                   cp b
+ 216++87DC C2 42 87             jp nz,Proto_Poll
+ 217++87DF 7D                   ld a,l
+ 218++87E0 B9                   cp c
+ 219++87E1 C2 42 87             jp nz,Proto_Poll
+ 220++87E4 3E 05                ld a,5
+ 221++87E6 32 78 88             ld (ProtoState),a
+ 222++87E9 C3 42 87             jp Proto_Poll
+ 223++87EC
+ 224++87EC              .st5:
+ 225++87EC 3A 80 88             ld a,(ProtoCsumTmp)             ; сравнить накопленную сумму
+ 226++87EF 57                   ld d,a
+ 227++87F0 CD 28 88             call Proto_ResetRx
+ 228++87F3 7B                   ld a,e
+ 229++87F4 BA                   cp d
+ 230++87F5 C2 42 87             jp nz,Proto_Poll                ; битый пакет — ищем следующий SYNC
+ 231++87F8 3A 79 88             ld a,(ProtoRxCmd)
+ 232++87FB 37                   scf
+ 233++87FC C9                   ret
+ 234++87FD
+ 235++87FD              ; Вернуть следующий байт из локальной INIR-порции. Новое обращение к ZIFR
+ 236++87FD              ; выполняется только после исчерпания уже принятой порции.
+ 237++87FD              ; Выход: CF=1 и A=байт либо CF=0, если очередь ZiFi пуста.
+ 238++87FD              Proto_GetByte:
+ 239++87FD 3A 85 88             ld a,(ProtoBurstLeft)
+ 240++8800 B7                   or a
+ 241++8801 20 11                jr nz,.have
+ 242++8803 21 C6 88             ld hl,ProtoBurstBuf
+ 243++8806 CD FB A9             call ZiFi_ReadBurst
+ 244++8809 B7                   or a
+ 245++880A C8                   ret z
+ 246++880B 32 85 88             ld (ProtoBurstLeft),a
+ 247++880E 21 C6 88             ld hl,ProtoBurstBuf
+ 248++8811 22 83 88             ld (ProtoBurstPtr),hl
+ 249++8814              .have:
+ 250++8814 2A 83 88             ld hl,(ProtoBurstPtr)
+ 251++8817 7E                   ld a,(hl)
+ 252++8818 23                   inc hl
+ 253++8819 22 83 88             ld (ProtoBurstPtr),hl
+ 254++881C 21 85 88             ld hl,ProtoBurstLeft
+ 255++881F 35                   dec (hl)
+ 256++8820 37                   scf
+ 257++8821 C9                   ret
+ 258++8822
+ 259++8822              ; Учесть байт A в накопленной контрольной сумме приёма.
+ 260++8822              Proto_AddCsum:
+ 261++8822 21 80 88             ld hl,ProtoCsumTmp
+ 262++8825 AE                   xor (hl)
+ 263++8826 77                   ld (hl),a
+ 264++8827 C9                   ret
+ 265++8828
+ 266++8828              ; Сбросить состояние приёмника.
+ 267++8828              Proto_ResetRx:
+ 268++8828 AF                   xor a
+ 269++8829 32 78 88             ld (ProtoState),a
+ 270++882C 21 00 00             ld hl,0
+ 271++882F 22 7E 88             ld (ProtoRxCount),hl
+ 272++8832 C9                   ret
+ 273++8833
+ 274++8833              ; --- ожидание конкретного ответа --------------------------------------------
+ 275++8833
+ 276++8833              ; Ждать пакет с командой A не дольше DE попыток опроса.
+ 277++8833              ; Доклад об ошибке (#EE) сохраняется в ProtoErr и не считается ответом.
+ 278++8833              ; Выход: CF=0 — пакет получен, CF=1 — тайм-аут.
+ 279++8833              Proto_WaitCmd:
+ 280++8833 32 81 88             ld (ProtoWant),a
+ 281++8836              .loop:
+ 282++8836 D5                   push de
+ 283++8837 CD 42 87             call Proto_Poll
+ 284++883A D1                   pop de
+ 285++883B 30 12                jr nc,.idle
+ 286++883D 21 81 88             ld hl,ProtoWant
+ 287++8840 BE                   cp (hl)
+ 288++8841 28 13                jr z,.got
+ 289++8843 FE EE                cp RESP_ERROR
+ 290++8845 20 08                jr nz,.idle
+ 291++8847 3E 01                ld a,1
+ 292++8849 32 82 88             ld (ProtoErr),a
+ 293++884C CD 58 88             call Proto_SaveErr              ; сохранить текст: 0x83 затрёт ProtoBuf
+ 294++884F              .idle:
+ 295++884F 1B                   dec de
+ 296++8850 7A                   ld a,d
+ 297++8851 B3                   or e
+ 298++8852 20 E2                jr nz,.loop
+ 299++8854 37                   scf
+ 300++8855 C9                   ret
+ 301++8856              .got:
+ 302++8856 B7                   or a
+ 303++8857 C9                   ret
+ 304++8858
+ 305++8858              ; Скопировать payload доклада об ошибке в отдельный буфер с нулём на конце.
+ 306++8858              Proto_SaveErr:
+ 307++8858 21 85 89             ld hl,ProtoBuf
+ 308++885B 11 86 88             ld de,ProtoErrText
+ 309++885E ED 4B 7A 88          ld bc,(ProtoRxLen)
+ 310++8862 78                   ld a,b
+ 311++8863 B1                   or c
+ 312++8864 28 09                jr z,.term
+ 313++8866              .copy:
+ 314++8866 7E                   ld a,(hl)
+ 315++8867 12                   ld (de),a
+ 316++8868 23                   inc hl
+ 317++8869 13                   inc de
+ 318++886A 0B                   dec bc
+ 319++886B 78                   ld a,b
+ 320++886C B1                   or c
+ 321++886D 20 F7                jr nz,.copy
+ 322++886F              .term:
+ 323++886F AF                   xor a
+ 324++8870 12                   ld (de),a
+ 325++8871 C9                   ret
+ 326++8872
+ 327++8872              ; --- данные -----------------------------------------------------------------
+ 328++8872
+ 329++8872 00           ProtoCmd:       db 0
+ 330++8873 00 00        ProtoPtr:       dw 0
+ 331++8875 00 00        ProtoLen:       dw 0
+ 332++8877 00           ProtoCsum:      db 0
+ 333++8878
+ 334++8878 00           ProtoState:     db 0                    ; 0..5 — состояние приёмника
+ 335++8879 00           ProtoRxCmd:     db 0
+ 336++887A 00 00        ProtoRxLen:     dw 0
+ 337++887C 00 00        ProtoRxPtr:     dw 0
+ 338++887E 00 00        ProtoRxCount:   dw 0
+ 339++8880 00           ProtoCsumTmp:   db 0
+ 340++8881 00           ProtoWant:      db 0
+ 341++8882 00           ProtoErr:       db 0                    ; 1 — ESP присылал доклад об ошибке
+ 342++8883 C6 88        ProtoBurstPtr:  dw ProtoBurstBuf
+ 343++8885 00           ProtoBurstLeft: db 0
+ 344++8886 00 00 00...  ProtoErrText:   ds 64                   ; сохранённый текст последнего доклада
+ 345++88C6 00 00 00...  ProtoBurstBuf:  ds #BF                  ; одна безопасная INIR-порция ZiFi
+ 346++8985 00 00 00...  ProtoBuf:       ds PROTO_MAX            ; payload принятого пакета
+ 347++8D85
+# file closed: C:\Users\�������������\Desktop\WC\ZiFi ESP-01S\WebDAV Server\..\..\ZiFi Micro Python\Firmware\src/proto.asm
+ 391+ 8D85                      INCLUDE "vfs.asm"
+# file opened: vfs.asm
+   1++8D85              ; Файловые запросы ESP: плагин отвечает на них через DOS API Wild Commander.
+   2++8D85              ;
+   3++8D85              ; FTP-протокол разбирает ESP, поэтому здесь нет ни одной строки FTP. Приходят
+   4++8D85              ; только файловые приказы, ответ уходит с тем же кодом команды:
+   5++8D85              ;
+   6++8D85              ;   #40 STAT     путь,0            -> [статус][каталог][размер:4]
+   7++8D85              ;   #41 OPENDIR  путь,0            -> [статус]
+   8++8D85              ;   #42 READDIR  —                 -> [статус][каталог][размер:4][имя…]
+   9++8D85              ;   #50 OPEN     [режим]путь,0     -> [статус]   режим 0=чтение, 1=запись
+  10++8D85              ;   #51 READ     [сколько:2]       -> [статус][данные…]
+  11++8D85              ;   #52 WRITE    устаревший raw     -> [отказ]
+  12++8D85              ;   #53 CLOSE    —                 -> [статус]
+  13++8D85              ;   #54 DELETE   путь,0            -> [статус]
+  14++8D85              ;   #55 MKDIR    путь,0            -> [статус]
+  15++8D85              ;   #56 BLOCK    LZ4/RAW-фрагмент   -> [статус][seq][принято:2]
+  16++8D85              ;
+  17++8D85              ; Статус 0 — успех, иначе отказ. Для READDIR ненулевой статус означает конец
+  18++8D85              ; каталога, для READ — конец файла.
+  19++8D85              ;
+  20++8D85              ; Ограничение записи задано самим API: создать файл нулевой длины и дописывать
+  21++8D85              ; в конец (MKFILE + APPEND). Перезаписи середины нет, поэтому загрузка идёт
+  22++8D85              ; строго последовательными блоками, а частичный файл при сбое удаляется.
+  23++8D85
+  24++8D85              VFS_STAT        equ #40
+  25++8D85              VFS_OPENDIR     equ #41
+  26++8D85              VFS_READDIR     equ #42
+  27++8D85              VFS_OPEN        equ #50
+  28++8D85              VFS_READ        equ #51
+  29++8D85              VFS_WRITE       equ #52
+  30++8D85              VFS_CLOSE       equ #53
+  31++8D85              VFS_DELETE      equ #54
+  32++8D85              VFS_MKDIR       equ #55
+  33++8D85              VFS_BLOCK       equ #56
+  34++8D85
+  35++8D85              VFS_OK          equ 0
+  36++8D85              VFS_FAIL        equ 1
+  37++8D85              VFS_WIRE_SIZE   equ 256                 ; один подтверждаемый пакет ESP -> Z80
+  38++8D85              VFS_BLOCK_SIZE  equ #0200               ; независимый исходный блок: до 512 байт
+  39++8D85              VFS_APPEND_SIZE equ #4000               ; один физический commit APPEND: до 16 КиБ
+  40++8D85              VFS_BLOCK_HEAD  equ 8
+  41++8D85              VFS_CONT_HEAD   equ 4
+  42++8D85
+  43++8D85              VFS_BS_STATE    equ 1
+  44++8D85              VFS_BS_SEQ      equ 2
+  45++8D85              VFS_BS_LENGTH   equ 3
+  46++8D85              VFS_BS_OFFSET   equ 4
+  47++8D85              VFS_BS_LZ4      equ 5
+  48++8D85              VFS_BS_CRC      equ 6
+  49++8D85              VFS_BS_OVERFLOW equ 7
+  50++8D85              VFS_BS_APPEND   equ 8
+  51++8D85
+  52++8D85              ; Разобрать пакет: A=команда, payload в ProtoBuf, длина в ProtoRxLen.
+  53++8D85              ; Выход: CF=1 — это был файловый запрос и на него уже отвечено.
+  54++8D85              Vfs_Dispatch:
+  55++8D85 FE 40                cp VFS_STAT
+  56++8D87 CA B3 8E             jp z,Vfs_Stat
+  57++8D8A FE 41                cp VFS_OPENDIR
+  58++8D8C CA 17 8F             jp z,Vfs_OpenDir
+  59++8D8F FE 42                cp VFS_READDIR
+  60++8D91 CA 4B 8F             jp z,Vfs_ReadDir
+  61++8D94 FE 50                cp VFS_OPEN
+  62++8D96 CA 99 8F             jp z,Vfs_Open
+  63++8D99 FE 51                cp VFS_READ
+  64++8D9B CA 3F 90             jp z,Vfs_Read
+  65++8D9E FE 52                cp VFS_WRITE
+  66++8DA0 CA 84 90             jp z,Vfs_Write
+  67++8DA3 FE 53                cp VFS_CLOSE
+  68++8DA5 CA 51 94             jp z,Vfs_Close
+  69++8DA8 FE 54                cp VFS_DELETE
+  70++8DAA CA 9A 94             jp z,Vfs_Delete
+  71++8DAD FE 55                cp VFS_MKDIR
+  72++8DAF CA C5 94             jp z,Vfs_Mkdir
+  73++8DB2 FE 56                cp VFS_BLOCK
+  74++8DB4 CA 8C 90             jp z,Vfs_Block
+  75++8DB7 B7                   or a                            ; не наш пакет
+  76++8DB8 C9                   ret
+  77++8DB9
+  78++8DB9              ; --- ответы ------------------------------------------------------------------
+  79++8DB9
+  80++8DB9              ; Отправить короткий ответ: A=команда, C=статус.
+  81++8DB9              Vfs_Reply1:
+  82++8DB9 32 F2 94             ld (VfsCmd),a
+  83++8DBC 79                   ld a,c
+  84++8DBD 32 F6 96             ld (VfsBuf),a
+  85++8DC0 3A F2 94             ld a,(VfsCmd)
+  86++8DC3 21 F6 96             ld hl,VfsBuf
+  87++8DC6 01 01 00             ld bc,1
+  88++8DC9 CD E6 86             call Proto_Send
+  89++8DCC 37                   scf
+  90++8DCD C9                   ret
+  91++8DCE
+  92++8DCE              ; Отказ на текущую команду.
+  93++8DCE              Vfs_Refuse:
+  94++8DCE 3A F2 94             ld a,(VfsCmd)
+  95++8DD1 0E 01                ld c,VFS_FAIL
+  96++8DD3 18 E4                jr Vfs_Reply1
+  97++8DD5
+  98++8DD5              ; Ответ на подтверждаемый фрагмент BLOCK:
+  99++8DD5              ; [статус][seq][число принятых stored-байтов LE16].
+ 100++8DD5              ; Вход: A=статус, seq уже сохранён в VfsReplySeq.
+ 101++8DD5              Vfs_BlockReply:
+ 102++8DD5 32 F6 96             ld (VfsBuf),a
+ 103++8DD8 3A 0D 99             ld a,(VfsReplySeq)
+ 104++8DDB 32 F7 96             ld (VfsBuf+1),a
+ 105++8DDE 2A 12 99             ld hl,(VfsBlockReceived)
+ 106++8DE1 22 F8 96             ld (VfsBuf+2),hl
+ 107++8DE4 3E 56                ld a,VFS_BLOCK
+ 108++8DE6 21 F6 96             ld hl,VfsBuf
+ 109++8DE9 01 04 00             ld bc,4
+ 110++8DEC CD E6 86             call Proto_Send
+ 111++8DEF 37                   scf
+ 112++8DF0 C9                   ret
+ 113++8DF1
+ 114++8DF1              ; После ошибки текущий STOR запрещено продолжать вслепую.
+ 115++8DF1              ; Вход: A=VFS_BS_*.
+ 116++8DF1              Vfs_BlockFail:
+ 117++8DF1 F5                   push af
+ 118++8DF2 3E 01                ld a,1
+ 119++8DF4 32 08 99             ld (VfsWriteFailed),a
+ 120++8DF7 AF                   xor a
+ 121++8DF8 32 0A 99             ld (VfsBlockActive),a
+ 122++8DFB F1                   pop af
+ 123++8DFC C3 D5 8D             jp Vfs_BlockReply
+ 124++8DFF
+ 125++8DFF              ; --- разбор пути -------------------------------------------------------------
+ 126++8DFF
+ 127++8DFF              ; Скопировать путь из ProtoBuf (со смещением HL) в VfsPath, перевести имя из
+ 128++8DFF              ; UTF-8 в кодировку WC. Выход: CF=1 при слишком длинном пути.
+ 129++8DFF              Vfs_TakePath:
+ 130++8DFF 11 F6 94             ld de,VfsPath
+ 131++8E02 06 FF                ld b,PATH_SIZE-1
+ 132++8E04              .copy:
+ 133++8E04 7E                   ld a,(hl)
+ 134++8E05 12                   ld (de),a
+ 135++8E06 B7                   or a
+ 136++8E07 28 06                jr z,.done
+ 137++8E09 23                   inc hl
+ 138++8E0A 13                   inc de
+ 139++8E0B 10 F7                djnz .copy
+ 140++8E0D 37                   scf
+ 141++8E0E C9                   ret
+ 142++8E0F              .done:
+ 143++8E0F 21 F6 94             ld hl,VfsPath
+ 144++8E12 CD 00 9C             call Utf8_ToOemInPlace          ; дальше работаем в кодировке имён WC
+ 145++8E15 B7                   or a
+ 146++8E16 C9                   ret
+ 147++8E17
+ 148++8E17              ; Разделить VfsPath на каталог и последний компонент.
+ 149++8E17              ; Каталог применяется к текущему потоку, имя остаётся в VfsName.
+ 150++8E17              ; Выход: CF=1 — путь не разобран; Z=1 — путь указывает на корень (имени нет).
+ 151++8E17              Vfs_SplitPath:
+ 152++8E17                      ; Найти последнюю косую черту.
+ 153++8E17 21 F6 94             ld hl,VfsPath
+ 154++8E1A 11 00 00             ld de,0                         ; DE = адрес последней '/'
+ 155++8E1D              .scan:
+ 156++8E1D 7E                   ld a,(hl)
+ 157++8E1E B7                   or a
+ 158++8E1F 28 09                jr z,.scanned
+ 159++8E21 FE 2F                cp '/'
+ 160++8E23 20 02                jr nz,.next
+ 161++8E25 54                   ld d,h
+ 162++8E26 5D                   ld e,l
+ 163++8E27              .next:
+ 164++8E27 23                   inc hl
+ 165++8E28 18 F3                jr .scan
+ 166++8E2A              .scanned:
+ 167++8E2A 7A                   ld a,d
+ 168++8E2B B3                   or e
+ 169++8E2C 20 0E                jr nz,.have_slash
+ 170++8E2E                      ; Косой черты нет вообще — имя в текущем каталоге.
+ 171++8E2E 21 F6 94             ld hl,VfsPath
+ 172++8E31 11 F6 95             ld de,VfsName
+ 173++8E34 CD 86 8E             call Vfs_CopyZ
+ 174++8E37 B7                   or a
+ 175++8E38 3E 01                ld a,1                          ; NZ: имя есть
+ 176++8E3A B7                   or a
+ 177++8E3B C9                   ret
+ 178++8E3C
+ 179++8E3C              .have_slash:
+ 180++8E3C                      ; Имя — всё после последней косой черты.
+ 181++8E3C 62                   ld h,d
+ 182++8E3D 6B                   ld l,e
+ 183++8E3E 23                   inc hl
+ 184++8E3F E5                   push hl
+ 185++8E40 11 F6 95             ld de,VfsName
+ 186++8E43 CD 86 8E             call Vfs_CopyZ
+ 187++8E46 E1                   pop hl
+ 188++8E47                      ; Каталог — часть до косой черты; обрезаем её нулём (корень остаётся '/').
+ 189++8E47 3A F6 95             ld a,(VfsName)
+ 190++8E4A 32 F5 94             ld (VfsHasName),a
+ 191++8E4D 21 F6 94             ld hl,VfsPath
+ 192++8E50 11 00 00             ld de,0
+ 193++8E53              .scan2:
+ 194++8E53 7E                   ld a,(hl)
+ 195++8E54 B7                   or a
+ 196++8E55 28 09                jr z,.cut
+ 197++8E57 FE 2F                cp '/'
+ 198++8E59 20 02                jr nz,.next2
+ 199++8E5B 54                   ld d,h
+ 200++8E5C 5D                   ld e,l
+ 201++8E5D              .next2:
+ 202++8E5D 23                   inc hl
+ 203++8E5E 18 F3                jr .scan2
+ 204++8E60              .cut:
+ 205++8E60 62                   ld h,d
+ 206++8E61 6B                   ld l,e
+ 207++8E62 7C                   ld a,h
+ 208++8E63 B5                   or l
+ 209++8E64 28 1E                jr z,.root_only
+ 210++8E66                      ; Если косая черта первая — каталог это корень.
+ 211++8E66 11 F6 94             ld de,VfsPath
+ 212++8E69 E5                   push hl
+ 213++8E6A B7                   or a
+ 214++8E6B ED 52                sbc hl,de
+ 215++8E6D E1                   pop hl
+ 216++8E6E 20 06                jr nz,.trim
+ 217++8E70 23                   inc hl                          ; оставить "/" как есть
+ 218++8E71 36 00                ld (hl),0
+ 219++8E73 2B                   dec hl
+ 220++8E74 18 02                jr .apply
+ 221++8E76              .trim:
+ 222++8E76 36 00                ld (hl),0
+ 223++8E78              .apply:
+ 224++8E78 21 F6 94             ld hl,VfsPath
+ 225++8E7B CD EF 9C             call Fs_ChangePath
+ 226++8E7E D8                   ret c
+ 227++8E7F 3A F5 94             ld a,(VfsHasName)
+ 228++8E82 B7                   or a
+ 229++8E83 C9                   ret
+ 230++8E84              .root_only:
+ 231++8E84 AF                   xor a                           ; Z: имени нет, это корень
+ 232++8E85 C9                   ret
+ 233++8E86
+ 234++8E86              ; Скопировать строку с нулём: HL -> DE.
+ 235++8E86              Vfs_CopyZ:
+ 236++8E86 7E                   ld a,(hl)
+ 237++8E87 12                   ld (de),a
+ 238++8E88 B7                   or a
+ 239++8E89 C8                   ret z
+ 240++8E8A 23                   inc hl
+ 241++8E8B 13                   inc de
+ 242++8E8C 18 F8                jr Vfs_CopyZ
+ 243++8E8E
+ 244++8E8E              ; Перейти в корень потока и разобрать путь. A=атрибут для FsEntry.
+ 245++8E8E              ; Выход: CF=1 — не разобрано, Z=1 — это корень.
+ 246++8E8E              Vfs_Locate:
+ 247++8E8E 32 F3 94             ld (VfsAttr),a
+ 248++8E91 21 85 89             ld hl,ProtoBuf
+ 249++8E94 CD FF 8D             call Vfs_TakePath
+ 250++8E97 D8                   ret c
+ 251++8E98 CD DF 9C             call Fs_ResetRoot
+ 252++8E9B CD 17 8E             call Vfs_SplitPath
+ 253++8E9E D8                   ret c
+ 254++8E9F C8                   ret z                           ; корень
+ 255++8EA0                      ; Собрать FsEntry: [атрибут][имя,0]
+ 256++8EA0 3A F3 94             ld a,(VfsAttr)
+ 257++8EA3 32 31 A1             ld (FsEntry),a
+ 258++8EA6 21 F6 95             ld hl,VfsName
+ 259++8EA9 11 32 A1             ld de,FsEntry+1
+ 260++8EAC CD 86 8E             call Vfs_CopyZ
+ 261++8EAF 3E 01                ld a,1
+ 262++8EB1 B7                   or a                            ; NZ: имя есть
+ 263++8EB2 C9                   ret
+ 264++8EB3
+ 265++8EB3              ; --- STAT: сведения о файле или каталоге -------------------------------------
+ 266++8EB3
+ 267++8EB3              Vfs_Stat:
+ 268++8EB3 3E 40                ld a,VFS_STAT
+ 269++8EB5 32 F2 94             ld (VfsCmd),a
+ 270++8EB8 AF                   xor a                           ; ищем сначала как файл
+ 271++8EB9 CD 8E 8E             call Vfs_Locate
+ 272++8EBC DA CE 8D             jp c,Vfs_Refuse
+ 273++8EBF 28 37                jr z,.root
+ 274++8EC1 CD D7 9C             call Fs_SelectWork
+ 275++8EC4 21 31 A1             ld hl,FsEntry
+ 276++8EC7 CD 87 AA             call WC_FENTRY
+ 277++8ECA 20 1B                jr nz,.file_found
+ 278++8ECC                      ; Не файл — попробуем как каталог.
+ 279++8ECC 3E 10                ld a,#10
+ 280++8ECE 32 31 A1             ld (FsEntry),a
+ 281++8ED1 CD D7 9C             call Fs_SelectWork
+ 282++8ED4 21 31 A1             ld hl,FsEntry
+ 283++8ED7 CD 87 AA             call WC_FENTRY
+ 284++8EDA CA CE 8D             jp z,Vfs_Refuse
+ 285++8EDD 21 00 00             ld hl,0
+ 286++8EE0 11 00 00             ld de,0
+ 287++8EE3 3E 01                ld a,1
+ 288++8EE5 18 01                jr .answer
+ 289++8EE7              .file_found:
+ 290++8EE7                      ; FENTRY вернул размер в HL:DE.
+ 291++8EE7 AF                   xor a
+ 292++8EE8              .answer:
+ 293++8EE8 32 F7 96             ld (VfsBuf+1),a                 ; признак каталога
+ 294++8EEB 22 F8 96             ld (VfsBuf+2),hl
+ 295++8EEE ED 53 FA 96          ld (VfsBuf+4),de
+ 296++8EF2 AF                   xor a
+ 297++8EF3 32 F6 96             ld (VfsBuf),a                   ; статус: успех
+ 298++8EF6 18 12                jr .send
+ 299++8EF8              .root:
+ 300++8EF8 AF                   xor a
+ 301++8EF9 32 F6 96             ld (VfsBuf),a
+ 302++8EFC 3E 01                ld a,1
+ 303++8EFE 32 F7 96             ld (VfsBuf+1),a                 ; корень — каталог
+ 304++8F01 21 00 00             ld hl,0
+ 305++8F04 22 F8 96             ld (VfsBuf+2),hl
+ 306++8F07 22 FA 96             ld (VfsBuf+4),hl
+ 307++8F0A              .send:
+ 308++8F0A 3E 40                ld a,VFS_STAT
+ 309++8F0C 21 F6 96             ld hl,VfsBuf
+ 310++8F0F 01 06 00             ld bc,6
+ 311++8F12 CD E6 86             call Proto_Send
+ 312++8F15 37                   scf
+ 313++8F16 C9                   ret
+ 314++8F17
+ 315++8F17              ; --- OPENDIR и READDIR: перечисление каталога --------------------------------
+ 316++8F17
+ 317++8F17              Vfs_OpenDir:
+ 318++8F17 3E 41                ld a,VFS_OPENDIR
+ 319++8F19 32 F2 94             ld (VfsCmd),a
+ 320++8F1C 21 85 89             ld hl,ProtoBuf
+ 321++8F1F CD FF 8D             call Vfs_TakePath
+ 322++8F22 DA CE 8D             jp c,Vfs_Refuse
+ 323++8F25 CD DF 9C             call Fs_ResetRoot
+ 324++8F28 21 F6 94             ld hl,VfsPath
+ 325++8F2B 7E                   ld a,(hl)
+ 326++8F2C FE 2F                cp '/'
+ 327++8F2E 20 06                jr nz,.walk
+ 328++8F30 23                   inc hl
+ 329++8F31 7E                   ld a,(hl)
+ 330++8F32 B7                   or a
+ 331++8F33 28 07                jr z,.ready                     ; сам корень — уже там
+ 332++8F35 2B                   dec hl
+ 333++8F36              .walk:
+ 334++8F36 CD EF 9C             call Fs_ChangePath
+ 335++8F39 DA CE 8D             jp c,Vfs_Refuse
+ 336++8F3C              .ready:
+ 337++8F3C                      ; Начать перечисление каталога. A=1 — как в проверенном коде WC.
+ 338++8F3C CD D7 9C             call Fs_SelectWork
+ 339++8F3F 3E 01                ld a,1
+ 340++8F41 CD AF AA             call WC_ADIR
+ 341++8F44 3E 41                ld a,VFS_OPENDIR
+ 342++8F46 0E 00                ld c,VFS_OK
+ 343++8F48 C3 B9 8D             jp Vfs_Reply1
+ 344++8F4B
+ 345++8F4B              Vfs_ReadDir:
+ 346++8F4B 3E 42                ld a,VFS_READDIR
+ 347++8F4D 32 F2 94             ld (VfsCmd),a
+ 348++8F50 CD D7 9C             call Fs_SelectWork
+ 349++8F53                      ; FINDNEXT принимает буфер в DE, а в A — набор запрошенных полей.
+ 350++8F53                      ; #1C = размер, дата и время, любая запись. Раскладка ответа WC:
+ 351++8F53                      ; 0..3 размер, 4..7 дата и время, 8 атрибут, 9 имя с нулём.
+ 352++8F53 11 3F A3             ld de,DirEntryBuffer
+ 353++8F56 3E 1C                ld a,#1C
+ 354++8F58 CD B5 AA             call WC_FINDNEXT
+ 355++8F5B CA CE 8D             jp z,Vfs_Refuse                 ; каталог кончился
+ 356++8F5E
+ 357++8F5E AF                   xor a
+ 358++8F5F 32 F6 96             ld (VfsBuf),a                   ; статус: успех
+ 359++8F62 3A 47 A3             ld a,(DirEntryBuffer+8)         ; атрибут: бит 4 — каталог
+ 360++8F65 E6 10                and #10
+ 361++8F67 28 02                jr z,.file
+ 362++8F69 3E 01                ld a,1
+ 363++8F6B              .file:
+ 364++8F6B 32 F7 96             ld (VfsBuf+1),a
+ 365++8F6E 21 3F A3             ld hl,DirEntryBuffer            ; размер отдаём как есть, 4 байта
+ 366++8F71 11 F8 96             ld de,VfsBuf+2
+ 367++8F74 01 04 00             ld bc,4
+ 368++8F77 ED B0                ldir
+ 369++8F79                      ; Имя из кодировки WC в UTF-8 прямо в тело ответа.
+ 370++8F79 21 48 A3             ld hl,DirEntryBuffer+9
+ 371++8F7C 11 FC 96             ld de,VfsBuf+6
+ 372++8F7F CD 4E 9C             call Oem_CopyUtf8NoTerm
+ 373++8F82                      ; Длина ответа = 6 служебных байт плюс длина имени.
+ 374++8F82 21 FC 96             ld hl,VfsBuf+6
+ 375++8F85 B7                   or a
+ 376++8F86 EB                   ex de,hl
+ 377++8F87 ED 52                sbc hl,de
+ 378++8F89 01 06 00             ld bc,6
+ 379++8F8C 09                   add hl,bc
+ 380++8F8D 44                   ld b,h
+ 381++8F8E 4D                   ld c,l
+ 382++8F8F 3E 42                ld a,VFS_READDIR
+ 383++8F91 21 F6 96             ld hl,VfsBuf
+ 384++8F94 CD E6 86             call Proto_Send
+ 385++8F97 37                   scf
+ 386++8F98 C9                   ret
+ 387++8F99
+ 388++8F99              ; --- OPEN, READ, WRITE, CLOSE: работа с одним файлом -------------------------
+ 389++8F99
+ 390++8F99              Vfs_Open:
+ 391++8F99 3E 50                ld a,VFS_OPEN
+ 392++8F9B 32 F2 94             ld (VfsCmd),a
+ 393++8F9E 3A 85 89             ld a,(ProtoBuf)                 ; режим: 0=чтение, 1=запись
+ 394++8FA1 32 F4 94             ld (VfsMode),a
+ 395++8FA4                      ; Путь идёт со второго байта.
+ 396++8FA4 21 86 89             ld hl,ProtoBuf+1
+ 397++8FA7 CD FF 8D             call Vfs_TakePath
+ 398++8FAA DA CE 8D             jp c,Vfs_Refuse
+ 399++8FAD CD DF 9C             call Fs_ResetRoot
+ 400++8FB0 CD 17 8E             call Vfs_SplitPath
+ 401++8FB3 DA CE 8D             jp c,Vfs_Refuse
+ 402++8FB6 CA CE 8D             jp z,Vfs_Refuse                 ; корень открыть как файл нельзя
+ 403++8FB9 AF                   xor a
+ 404++8FBA 32 31 A1             ld (FsEntry),a
+ 405++8FBD 21 F6 95             ld hl,VfsName
+ 406++8FC0 11 32 A1             ld de,FsEntry+1
+ 407++8FC3 CD 86 8E             call Vfs_CopyZ
+ 408++8FC6
+ 409++8FC6                      ; Новый OPEN всегда начинает новый файловый контекст. Для записи это
+ 410++8FC6                      ; также сбрасывает ещё не опубликованный остаток предыдущего STOR.
+ 411++8FC6 CD 34 94             call Vfs_WriteReset
+ 412++8FC9 3A F4 94             ld a,(VfsMode)
+ 413++8FCC B7                   or a
+ 414++8FCD 20 28                jr nz,.for_write
+ 415++8FCF
+ 416++8FCF                      ; Чтение: найти файл и открыть его.
+ 417++8FCF CD D7 9C             call Fs_SelectWork
+ 418++8FD2 21 31 A1             ld hl,FsEntry
+ 419++8FD5 CD 87 AA             call WC_FENTRY
+ 420++8FD8 CA CE 8D             jp z,Vfs_Refuse
+ 421++8FDB 22 37 A3             ld (FileSize),hl
+ 422++8FDE ED 53 39 A3          ld (FileSize+2),de
+ 423++8FE2 CD 8C AA             call WC_GFILE
+ 424++8FE5 21 37 A3             ld hl,FileSize
+ 425++8FE8 11 3B A3             ld de,FileRemaining
+ 426++8FEB 01 04 00             ld bc,4
+ 427++8FEE ED B0                ldir
+ 428++8FF0 3E 50                ld a,VFS_OPEN
+ 429++8FF2 0E 00                ld c,VFS_OK
+ 430++8FF4 C3 B9 8D             jp Vfs_Reply1
+ 431++8FF7
+ 432++8FF7              .for_write:
+ 433++8FF7                      ; Запись: старый файл удалить, создать пустой, зафиксировать FENTRY.
+ 434++8FF7 CD D7 9C             call Fs_SelectWork
+ 435++8FFA 21 31 A1             ld hl,FsEntry
+ 436++8FFD CD 87 AA             call WC_FENTRY
+ 437++9000 28 09                jr z,.create
+ 438++9002 21 31 A1             ld hl,FsEntry
+ 439++9005 CD A5 AA             call WC_DELETE
+ 440++9008 CA CE 8D             jp z,Vfs_Refuse
+ 441++900B              .create:
+ 442++900B CD 2D 90             call Vfs_BuildMkFile
+ 443++900E 21 32 A2             ld hl,MkFileBuffer
+ 444++9011 CD 96 AA             call WC_MKFILE
+ 445++9014 C2 CE 8D             jp nz,Vfs_Refuse
+ 446++9017 CD D7 9C             call Fs_SelectWork
+ 447++901A 21 31 A1             ld hl,FsEntry
+ 448++901D CD 87 AA             call WC_FENTRY
+ 449++9020 CA CE 8D             jp z,Vfs_Refuse
+ 450++9023 CD EB 93             call Vfs_MapData
+ 451++9026 3E 50                ld a,VFS_OPEN
+ 452++9028 0E 00                ld c,VFS_OK
+ 453++902A C3 B9 8D             jp Vfs_Reply1
+ 454++902D
+ 455++902D              ; Собрать точный ABI WildCommander Improved для API 72 MKFILE:
+ 456++902D              ; [атрибут][размер LE32][имя,0]. Пустой файл с размером 0 поддерживается
+ 457++902D              ; исправленным CORE32 и затем потоково расширяется через API 76 APPEND.
+ 458++902D              Vfs_BuildMkFile:
+ 459++902D 11 32 A2             ld de,MkFileBuffer
+ 460++9030 AF                   xor a
+ 461++9031 12                   ld (de),a                       ; обычный файл: атрибут 0
+ 462++9032 13                   inc de
+ 463++9033 06 04                ld b,4
+ 464++9035              .zero_size:
+ 465++9035 12                   ld (de),a                       ; размер LE32 = 0
+ 466++9036 13                   inc de
+ 467++9037 10 FC                djnz .zero_size
+ 468++9039 21 F6 95             ld hl,VfsName
+ 469++903C C3 86 8E             jp Vfs_CopyZ
+ 470++903F
+ 471++903F              Vfs_Read:
+ 472++903F 3E 51                ld a,VFS_READ
+ 473++9041 32 F2 94             ld (VfsCmd),a
+ 474++9044                      ; Файл кончился — статус отказа, ESP поймёт как конец.
+ 475++9044 21 3B A3             ld hl,FileRemaining
+ 476++9047 CD DF 9E             call U32_IsZero
+ 477++904A CA CE 8D             jp z,Vfs_Refuse
+ 478++904D                      ; Сектор читаем прямо в тело ответа, лишних копирований нет.
+ 479++904D 21 F7 96             ld hl,VfsBuf+1
+ 480++9050 06 01                ld b,1
+ 481++9052 CD 78 AA             call WC_LOAD512
+ 482++9055                      ; Отдаём min(остаток, 512).
+ 483++9055 21 3B A3             ld hl,FileRemaining
+ 484++9058 7E                   ld a,(hl)
+ 485++9059 4F                   ld c,a
+ 486++905A 23                   inc hl
+ 487++905B 7E                   ld a,(hl)
+ 488++905C 47                   ld b,a
+ 489++905D 23                   inc hl
+ 490++905E 7E                   ld a,(hl)
+ 491++905F 23                   inc hl
+ 492++9060 B6                   or (hl)
+ 493++9061 20 0A                jr nz,.full                     ; старшие байты не нули — точно >512
+ 494++9063 78                   ld a,b
+ 495++9064 FE 02                cp 2
+ 496++9066 30 05                jr nc,.full
+ 497++9068 B1                   or c
+ 498++9069 28 02                jr z,.full
+ 499++906B                      ; BC уже равен остатку (меньше 512).
+ 500++906B 18 03                jr .subtract
+ 501++906D              .full:
+ 502++906D 01 00 02             ld bc,IO_SIZE
+ 503++9070              .subtract:
+ 504++9070 C5                   push bc
+ 505++9071 CD C2 9C             call File_SubBC
+ 506++9074 C1                   pop bc
+ 507++9075 AF                   xor a
+ 508++9076 32 F6 96             ld (VfsBuf),a                   ; статус: успех
+ 509++9079 03                   inc bc                          ; +1 байт статуса
+ 510++907A 3E 51                ld a,VFS_READ
+ 511++907C 21 F6 96             ld hl,VfsBuf
+ 512++907F CD E6 86             call Proto_Send
+ 513++9082 37                   scf
+ 514++9083 C9                   ret
+ 515++9084
+ 516++9084              ; Старый raw WRITE намеренно не переиспользуется для нового формата. Благодаря
+ 517++9084              ; отдельной команде #56 новая ESP не сможет записать LZ4-заголовок старому WMF
+ 518++9084              ; как пользовательские данные.
+ 519++9084              Vfs_Write:
+ 520++9084 3E 52                ld a,VFS_WRITE
+ 521++9086 32 F2 94             ld (VfsCmd),a
+ 522++9089 C3 CE 8D             jp Vfs_Refuse
+ 523++908C
+ 524++908C              ; Принять первый либо очередной фрагмент независимого блока до 512 байт.
+ 525++908C              ; Первый payload имеет поля:
+ 526++908C              ;   [kind: 00 RAW/01 LZ4][seq][raw_len:2][stored_len:2][crc16:2][data...], формат блока
+ 527++908C              ; Продолжение:
+ 528++908C              ;   [80][seq][offset:2][data...], формат следующего фрагмента
+ 529++908C              Vfs_Block:
+ 530++908C 3E 56                ld a,VFS_BLOCK
+ 531++908E 32 F2 94             ld (VfsCmd),a
+ 532++9091 AF                   xor a
+ 533++9092 32 0D 99             ld (VfsReplySeq),a
+ 534++9095
+ 535++9095 3A F4 94             ld a,(VfsMode)
+ 536++9098 FE 01                cp 1
+ 537++909A 3E 01                ld a,VFS_BS_STATE
+ 538++909C C2 F1 8D             jp nz,Vfs_BlockFail
+ 539++909F 3A 08 99             ld a,(VfsWriteFailed)
+ 540++90A2 B7                   or a
+ 541++90A3 3E 01                ld a,VFS_BS_STATE
+ 542++90A5 C2 F1 8D             jp nz,Vfs_BlockFail
+ 543++90A8
+ 544++90A8                      ; Полный payload обязан быть 1..256 байт.
+ 545++90A8 2A 7A 88             ld hl,(ProtoRxLen)
+ 546++90AB 7C                   ld a,h
+ 547++90AC B5                   or l
+ 548++90AD 3E 03                ld a,VFS_BS_LENGTH
+ 549++90AF CA F1 8D             jp z,Vfs_BlockFail
+ 550++90B2 2A 7A 88             ld hl,(ProtoRxLen)
+ 551++90B5 11 00 01             ld de,VFS_WIRE_SIZE
+ 552++90B8 B7                   or a
+ 553++90B9 ED 52                sbc hl,de
+ 554++90BB DA C6 90             jp c,.wire_ok
+ 555++90BE CA C6 90             jp z,.wire_ok
+ 556++90C1 3E 03                ld a,VFS_BS_LENGTH
+ 557++90C3 C3 F1 8D             jp Vfs_BlockFail
+ 558++90C6              .wire_ok:
+ 559++90C6 2A 7A 88             ld hl,(ProtoRxLen)
+ 560++90C9 11 02 00             ld de,2
+ 561++90CC B7                   or a
+ 562++90CD ED 52                sbc hl,de
+ 563++90CF 38 06                jr c,.kind
+ 564++90D1 3A 86 89             ld a,(ProtoBuf+1)
+ 565++90D4 32 0D 99             ld (VfsReplySeq),a
+ 566++90D7              .kind:
+ 567++90D7 3A 85 89             ld a,(ProtoBuf)
+ 568++90DA FE 80                cp #80
+ 569++90DC CA 97 91             jp z,.continuation
+ 570++90DF B7                   or a
+ 571++90E0 CA ED 90             jp z,.first
+ 572++90E3 FE 01                cp 1
+ 573++90E5 CA ED 90             jp z,.first
+ 574++90E8 3E 03                ld a,VFS_BS_LENGTH
+ 575++90EA C3 F1 8D             jp Vfs_BlockFail
+ 576++90ED
+ 577++90ED              .first:
+ 578++90ED 2A 7A 88             ld hl,(ProtoRxLen)
+ 579++90F0 11 09 00             ld de,VFS_BLOCK_HEAD+1
+ 580++90F3 B7                   or a
+ 581++90F4 ED 52                sbc hl,de
+ 582++90F6 3E 03                ld a,VFS_BS_LENGTH
+ 583++90F8 DA F1 8D             jp c,Vfs_BlockFail
+ 584++90FB 3A 0A 99             ld a,(VfsBlockActive)
+ 585++90FE B7                   or a
+ 586++90FF 3E 01                ld a,VFS_BS_STATE
+ 587++9101 C2 F1 8D             jp nz,Vfs_BlockFail
+ 588++9104 3A 86 89             ld a,(ProtoBuf+1)
+ 589++9107 21 09 99             ld hl,VfsExpectedSeq
+ 590++910A BE                   cp (hl)
+ 591++910B 3E 02                ld a,VFS_BS_SEQ
+ 592++910D C2 F1 8D             jp nz,Vfs_BlockFail
+ 593++9110
+ 594++9110 2A 87 89             ld hl,(ProtoBuf+2)
+ 595++9113 22 0E 99             ld (VfsBlockRawLen),hl
+ 596++9116 CD 0D 92             call Vfs_Length512
+ 597++9119 3E 03                ld a,VFS_BS_LENGTH
+ 598++911B DA F1 8D             jp c,Vfs_BlockFail
+ 599++911E 2A 89 89             ld hl,(ProtoBuf+4)
+ 600++9121 22 10 99             ld (VfsBlockStoredLen),hl
+ 601++9124 CD 0D 92             call Vfs_Length512
+ 602++9127 3E 03                ld a,VFS_BS_LENGTH
+ 603++9129 DA F1 8D             jp c,Vfs_BlockFail
+ 604++912C
+ 605++912C 3A 85 89             ld a,(ProtoBuf)
+ 606++912F 32 0B 99             ld (VfsBlockKind),a
+ 607++9132 B7                   or a
+ 608++9133 20 11                jr nz,.lz_lengths
+ 609++9135 2A 10 99             ld hl,(VfsBlockStoredLen)
+ 610++9138 ED 5B 0E 99          ld de,(VfsBlockRawLen)
+ 611++913C B7                   or a
+ 612++913D ED 52                sbc hl,de
+ 613++913F 3E 03                ld a,VFS_BS_LENGTH
+ 614++9141 C2 F1 8D             jp nz,Vfs_BlockFail
+ 615++9144 18 0F                jr .lengths_ok
+ 616++9146              .lz_lengths:
+ 617++9146                      ; LZ4 используется только когда stored_len строго меньше raw_len.
+ 618++9146 2A 10 99             ld hl,(VfsBlockStoredLen)
+ 619++9149 ED 5B 0E 99          ld de,(VfsBlockRawLen)
+ 620++914D B7                   or a
+ 621++914E ED 52                sbc hl,de
+ 622++9150 3E 03                ld a,VFS_BS_LENGTH
+ 623++9152 D2 F1 8D             jp nc,Vfs_BlockFail
+ 624++9155              .lengths_ok:
+ 625++9155 3A 86 89             ld a,(ProtoBuf+1)
+ 626++9158 32 0C 99             ld (VfsBlockSeq),a
+ 627++915B 2A 8B 89             ld hl,(ProtoBuf+6)
+ 628++915E 22 18 99             ld (VfsBlockCrc),hl
+ 629++9161 2A 7A 88             ld hl,(ProtoRxLen)
+ 630++9164 11 08 00             ld de,VFS_BLOCK_HEAD
+ 631++9167 B7                   or a
+ 632++9168 ED 52                sbc hl,de
+ 633++916A 44                   ld b,h
+ 634++916B 4D                   ld c,l                           ; BC = данные первого фрагмента
+ 635++916C 2A 10 99             ld hl,(VfsBlockStoredLen)
+ 636++916F B7                   or a
+ 637++9170 ED 42                sbc hl,bc
+ 638++9172 3E 03                ld a,VFS_BS_LENGTH
+ 639++9174 DA F1 8D             jp c,Vfs_BlockFail
+ 640++9177 21 8D 89             ld hl,ProtoBuf+VFS_BLOCK_HEAD
+ 641++917A 11 00 9A             ld de,VfsCompBuf
+ 642++917D ED B0                ldir
+ 643++917F ED 43 12 99          ld (VfsBlockReceived),bc         ; LDIR оставил BC=0
+ 644++9183 2A 7A 88             ld hl,(ProtoRxLen)
+ 645++9186 11 08 00             ld de,VFS_BLOCK_HEAD
+ 646++9189 B7                   or a
+ 647++918A ED 52                sbc hl,de
+ 648++918C 22 12 99             ld (VfsBlockReceived),hl
+ 649++918F 3E 01                ld a,1
+ 650++9191 32 0A 99             ld (VfsBlockActive),a
+ 651++9194 C3 1F 92             jp Vfs_BlockMaybeFinish
+ 652++9197
+ 653++9197              .continuation:
+ 654++9197 2A 7A 88             ld hl,(ProtoRxLen)
+ 655++919A 11 05 00             ld de,VFS_CONT_HEAD+1
+ 656++919D B7                   or a
+ 657++919E ED 52                sbc hl,de
+ 658++91A0 3E 03                ld a,VFS_BS_LENGTH
+ 659++91A2 DA F1 8D             jp c,Vfs_BlockFail
+ 660++91A5 3A 0A 99             ld a,(VfsBlockActive)
+ 661++91A8 B7                   or a
+ 662++91A9 3E 01                ld a,VFS_BS_STATE
+ 663++91AB CA F1 8D             jp z,Vfs_BlockFail
+ 664++91AE 3A 86 89             ld a,(ProtoBuf+1)
+ 665++91B1 21 0C 99             ld hl,VfsBlockSeq
+ 666++91B4 BE                   cp (hl)
+ 667++91B5 3E 02                ld a,VFS_BS_SEQ
+ 668++91B7 C2 F1 8D             jp nz,Vfs_BlockFail
+ 669++91BA 2A 87 89             ld hl,(ProtoBuf+2)
+ 670++91BD ED 5B 12 99          ld de,(VfsBlockReceived)
+ 671++91C1 B7                   or a
+ 672++91C2 ED 52                sbc hl,de
+ 673++91C4 3E 04                ld a,VFS_BS_OFFSET
+ 674++91C6 C2 F1 8D             jp nz,Vfs_BlockFail
+ 675++91C9
+ 676++91C9 2A 7A 88             ld hl,(ProtoRxLen)
+ 677++91CC 11 04 00             ld de,VFS_CONT_HEAD
+ 678++91CF B7                   or a
+ 679++91D0 ED 52                sbc hl,de
+ 680++91D2 22 16 99             ld (VfsBlockPart),hl
+ 681++91D5 ED 5B 12 99          ld de,(VfsBlockReceived)
+ 682++91D9 19                   add hl,de
+ 683++91DA DA ED 91             jp c,.cont_length
+ 684++91DD 22 14 99             ld (VfsBlockNewReceived),hl
+ 685++91E0 ED 5B 10 99          ld de,(VfsBlockStoredLen)
+ 686++91E4 B7                   or a
+ 687++91E5 ED 52                sbc hl,de
+ 688++91E7 DA F2 91             jp c,.cont_copy
+ 689++91EA CA F2 91             jp z,.cont_copy
+ 690++91ED              .cont_length:
+ 691++91ED 3E 03                ld a,VFS_BS_LENGTH
+ 692++91EF C3 F1 8D             jp Vfs_BlockFail
+ 693++91F2              .cont_copy:
+ 694++91F2 21 00 9A             ld hl,VfsCompBuf
+ 695++91F5 ED 5B 12 99          ld de,(VfsBlockReceived)
+ 696++91F9 19                   add hl,de
+ 697++91FA EB                   ex de,hl
+ 698++91FB 21 89 89             ld hl,ProtoBuf+VFS_CONT_HEAD
+ 699++91FE ED 4B 16 99          ld bc,(VfsBlockPart)
+ 700++9202 ED B0                ldir
+ 701++9204 2A 14 99             ld hl,(VfsBlockNewReceived)
+ 702++9207 22 12 99             ld (VfsBlockReceived),hl
+ 703++920A C3 1F 92             jp Vfs_BlockMaybeFinish
+ 704++920D
+ 705++920D              ; Вход HL=длина. CF=0 для 1..512, CF=1 иначе.
+ 706++920D              Vfs_Length512:
+ 707++920D 7C                   ld a,h
+ 708++920E B5                   or l
+ 709++920F 28 0A                jr z,.bad
+ 710++9211 11 00 02             ld de,VFS_BLOCK_SIZE
+ 711++9214 B7                   or a
+ 712++9215 ED 52                sbc hl,de
+ 713++9217 38 04                jr c,.ok
+ 714++9219 28 02                jr z,.ok
+ 715++921B              .bad:
+ 716++921B 37                   scf
+ 717++921C C9                   ret
+ 718++921D              .ok:
+ 719++921D B7                   or a
+ 720++921E C9                   ret
+ 721++921F
+ 722++921F              Vfs_BlockMaybeFinish:
+ 723++921F 2A 12 99             ld hl,(VfsBlockReceived)
+ 724++9222 ED 5B 10 99          ld de,(VfsBlockStoredLen)
+ 725++9226 B7                   or a
+ 726++9227 ED 52                sbc hl,de
+ 727++9229 20 0F                jr nz,.ack
+ 728++922B CD 3E 92             call Vfs_BlockDecode
+ 729++922E B7                   or a
+ 730++922F C2 F1 8D             jp nz,Vfs_BlockFail
+ 731++9232 AF                   xor a
+ 732++9233 32 0A 99             ld (VfsBlockActive),a
+ 733++9236 21 09 99             ld hl,VfsExpectedSeq
+ 734++9239 34                   inc (hl)
+ 735++923A              .ack:
+ 736++923A AF                   xor a
+ 737++923B C3 D5 8D             jp Vfs_BlockReply
+ 738++923E
+ 739++923E              ; Распаковать/скопировать полностью принятый блок в page1:#C000, проверить
+ 740++923E              ; CRC-16/CCITT-FALSE и при заполнении 16 КиБ выполнить один APPEND.
+ 741++923E              ; Выход: A=0 либо VFS_BS_*.
+ 742++923E              Vfs_BlockDecode:
+ 743++923E 2A 06 99             ld hl,(VfsWriteCount)
+ 744++9241 ED 5B 0E 99          ld de,(VfsBlockRawLen)
+ 745++9245 19                   add hl,de
+ 746++9246 38 0D                jr c,.overflow
+ 747++9248 22 1A 99             ld (VfsBlockNewCount),hl
+ 748++924B 11 00 40             ld de,VFS_APPEND_SIZE
+ 749++924E B7                   or a
+ 750++924F ED 52                sbc hl,de
+ 751++9251 38 05                jr c,.capacity_ok
+ 752++9253 28 03                jr z,.capacity_ok
+ 753++9255              .overflow:
+ 754++9255 3E 07                ld a,VFS_BS_OVERFLOW
+ 755++9257 C9                   ret
+ 756++9258              .capacity_ok:
+ 757++9258 2A 06 99             ld hl,(VfsWriteCount)
+ 758++925B 11 00 C0             ld de,#C000
+ 759++925E 19                   add hl,de
+ 760++925F 22 1C 99             ld (VfsOutStart),hl
+ 761++9262 22 22 99             ld (VfsLzOutPtr),hl
+ 762++9265 CD EB 93             call Vfs_MapData
+ 763++9268
+ 764++9268 3A 0B 99             ld a,(VfsBlockKind)
+ 765++926B B7                   or a
+ 766++926C 20 0F                jr nz,.lz4
+ 767++926E 21 00 9A             ld hl,VfsCompBuf
+ 768++9271 ED 5B 1C 99          ld de,(VfsOutStart)
+ 769++9275 ED 4B 0E 99          ld bc,(VfsBlockRawLen)
+ 770++9279 ED B0                ldir
+ 771++927B 18 08                jr .crc
+ 772++927D              .lz4:
+ 773++927D CD B2 92             call Vfs_Lz4Decode
+ 774++9280 30 03                jr nc,.crc
+ 775++9282 3E 05                ld a,VFS_BS_LZ4
+ 776++9284 C9                   ret
+ 777++9285              .crc:
+ 778++9285 2A 1C 99             ld hl,(VfsOutStart)
+ 779++9288 ED 4B 0E 99          ld bc,(VfsBlockRawLen)
+ 780++928C CD CA 93             call Vfs_Crc16
+ 781++928F 2A 18 99             ld hl,(VfsBlockCrc)
+ 782++9292 B7                   or a
+ 783++9293 ED 52                sbc hl,de
+ 784++9295 28 03                jr z,.verified
+ 785++9297 3E 06                ld a,VFS_BS_CRC
+ 786++9299 C9                   ret
+ 787++929A              .verified:
+ 788++929A 2A 1A 99             ld hl,(VfsBlockNewCount)
+ 789++929D 22 06 99             ld (VfsWriteCount),hl
+ 790++92A0 11 00 40             ld de,VFS_APPEND_SIZE
+ 791++92A3 B7                   or a
+ 792++92A4 ED 52                sbc hl,de
+ 793++92A6 20 08                jr nz,.ok
+ 794++92A8 CD F0 93             call Vfs_WriteFlush
+ 795++92AB 28 03                jr z,.ok
+ 796++92AD 3E 08                ld a,VFS_BS_APPEND
+ 797++92AF C9                   ret
+ 798++92B0              .ok:
+ 799++92B0 AF                   xor a
+ 800++92B1 C9                   ret
+ 801++92B2
+ 802++92B2              ; Стандартный LZ4 Block decoder без внешнего словаря. Все offset обязаны
+ 803++92B2              ; ссылаться только на уже распакованные байты текущего блока.
+ 804++92B2              ; Выход: CF=0 успех, CF=1 битый поток.
+ 805++92B2              Vfs_Lz4Decode:
+ 806++92B2 21 00 9A             ld hl,VfsCompBuf
+ 807++92B5 22 1E 99             ld (VfsLzSrcPtr),hl
+ 808++92B8 2A 10 99             ld hl,(VfsBlockStoredLen)
+ 809++92BB 22 20 99             ld (VfsLzSrcLeft),hl
+ 810++92BE 2A 0E 99             ld hl,(VfsBlockRawLen)
+ 811++92C1 22 24 99             ld (VfsLzOutLeft),hl
+ 812++92C4 21 00 00             ld hl,0
+ 813++92C7 22 26 99             ld (VfsLzProduced),hl
+ 814++92CA              .sequence:
+ 815++92CA CD 5A 93             call Vfs_LzGetByte
+ 816++92CD DA 58 93             jp c,.bad
+ 817++92D0 32 2C 99             ld (VfsLzToken),a
+ 818++92D3 E6 F0                and #F0
+ 819++92D5 0F                   rrca
+ 820++92D6 0F                   rrca
+ 821++92D7 0F                   rrca
+ 822++92D8 0F                   rrca
+ 823++92D9 CD 71 93             call Vfs_LzLength
+ 824++92DC DA 58 93             jp c,.bad
+ 825++92DF CD 8F 93             call Vfs_LzCopyLiterals
+ 826++92E2 DA 58 93             jp c,.bad
+ 827++92E5
+ 828++92E5 2A 20 99             ld hl,(VfsLzSrcLeft)
+ 829++92E8 7C                   ld a,h
+ 830++92E9 B5                   or l
+ 831++92EA 20 09                jr nz,.match
+ 832++92EC 2A 24 99             ld hl,(VfsLzOutLeft)
+ 833++92EF 7C                   ld a,h
+ 834++92F0 B5                   or l
+ 835++92F1 20 65                jr nz,.bad
+ 836++92F3 B7                   or a
+ 837++92F4 C9                   ret
+ 838++92F5
+ 839++92F5              .match:
+ 840++92F5 CD 5A 93             call Vfs_LzGetByte
+ 841++92F8 38 5E                jr c,.bad
+ 842++92FA 5F                   ld e,a
+ 843++92FB CD 5A 93             call Vfs_LzGetByte
+ 844++92FE 38 58                jr c,.bad
+ 845++9300 57                   ld d,a
+ 846++9301 7A                   ld a,d
+ 847++9302 B3                   or e
+ 848++9303 28 53                jr z,.bad
+ 849++9305 ED 53 28 99          ld (VfsLzOffset),de
+ 850++9309 2A 26 99             ld hl,(VfsLzProduced)
+ 851++930C B7                   or a
+ 852++930D ED 52                sbc hl,de
+ 853++930F 38 47                jr c,.bad
+ 854++9311
+ 855++9311 3A 2C 99             ld a,(VfsLzToken)
+ 856++9314 E6 0F                and #0F
+ 857++9316 CD 71 93             call Vfs_LzLength
+ 858++9319 38 3D                jr c,.bad
+ 859++931B 60                   ld h,b
+ 860++931C 69                   ld l,c
+ 861++931D 11 04 00             ld de,4
+ 862++9320 19                   add hl,de
+ 863++9321 38 35                jr c,.bad
+ 864++9323 44                   ld b,h
+ 865++9324 4D                   ld c,l
+ 866++9325 ED 43 2A 99          ld (VfsLzLength),bc
+ 867++9329 2A 24 99             ld hl,(VfsLzOutLeft)
+ 868++932C B7                   or a
+ 869++932D ED 42                sbc hl,bc
+ 870++932F 38 27                jr c,.bad
+ 871++9331 22 24 99             ld (VfsLzOutLeft),hl
+ 872++9334 2A 26 99             ld hl,(VfsLzProduced)
+ 873++9337 09                   add hl,bc
+ 874++9338 38 1E                jr c,.bad
+ 875++933A 22 26 99             ld (VfsLzProduced),hl
+ 876++933D
+ 877++933D 2A 22 99             ld hl,(VfsLzOutPtr)
+ 878++9340 ED 5B 28 99          ld de,(VfsLzOffset)
+ 879++9344 B7                   or a
+ 880++9345 ED 52                sbc hl,de
+ 881++9347 ED 5B 22 99          ld de,(VfsLzOutPtr)
+ 882++934B ED 4B 2A 99          ld bc,(VfsLzLength)
+ 883++934F ED B0                ldir                              ; forward copy корректен при overlap
+ 884++9351 ED 53 22 99          ld (VfsLzOutPtr),de
+ 885++9355 C3 CA 92             jp .sequence
+ 886++9358              .bad:
+ 887++9358 37                   scf
+ 888++9359 C9                   ret
+ 889++935A
+ 890++935A              ; Следующий байт compressed source. CF=1 при преждевременном конце.
+ 891++935A              Vfs_LzGetByte:
+ 892++935A 2A 20 99             ld hl,(VfsLzSrcLeft)
+ 893++935D 7C                   ld a,h
+ 894++935E B5                   or l
+ 895++935F 28 0E                jr z,.empty
+ 896++9361 2B                   dec hl
+ 897++9362 22 20 99             ld (VfsLzSrcLeft),hl
+ 898++9365 2A 1E 99             ld hl,(VfsLzSrcPtr)
+ 899++9368 7E                   ld a,(hl)
+ 900++9369 23                   inc hl
+ 901++936A 22 1E 99             ld (VfsLzSrcPtr),hl
+ 902++936D B7                   or a
+ 903++936E C9                   ret
+ 904++936F              .empty:
+ 905++936F 37                   scf
+ 906++9370 C9                   ret
+ 907++9371
+ 908++9371              ; Декодировать nibble длины LZ4 с extension-байтами. Вход A=0..15,
+ 909++9371              ; выход BC=длина, CF=1 при обрыве/переполнении.
+ 910++9371              Vfs_LzLength:
+ 911++9371 4F                   ld c,a
+ 912++9372 06 00                ld b,0
+ 913++9374 FE 0F                cp 15
+ 914++9376 20 13                jr nz,.done
+ 915++9378              .more:
+ 916++9378 CD 5A 93             call Vfs_LzGetByte
+ 917++937B D8                   ret c
+ 918++937C 5F                   ld e,a
+ 919++937D 16 00                ld d,0
+ 920++937F 60                   ld h,b
+ 921++9380 69                   ld l,c
+ 922++9381 19                   add hl,de
+ 923++9382 38 09                jr c,.bad
+ 924++9384 44                   ld b,h
+ 925++9385 4D                   ld c,l
+ 926++9386 7B                   ld a,e
+ 927++9387 FE FF                cp #FF
+ 928++9389 28 ED                jr z,.more
+ 929++938B              .done:
+ 930++938B B7                   or a
+ 931++938C C9                   ret
+ 932++938D              .bad:
+ 933++938D 37                   scf
+ 934++938E C9                   ret
+ 935++938F
+ 936++938F              ; Скопировать BC literals, обновив source/output/produced.
+ 937++938F              Vfs_LzCopyLiterals:
+ 938++938F ED 43 2A 99          ld (VfsLzLength),bc
+ 939++9393 2A 20 99             ld hl,(VfsLzSrcLeft)
+ 940++9396 B7                   or a
+ 941++9397 ED 42                sbc hl,bc
+ 942++9399 38 2D                jr c,.bad
+ 943++939B 22 20 99             ld (VfsLzSrcLeft),hl
+ 944++939E 2A 24 99             ld hl,(VfsLzOutLeft)
+ 945++93A1 B7                   or a
+ 946++93A2 ED 42                sbc hl,bc
+ 947++93A4 38 22                jr c,.bad
+ 948++93A6 22 24 99             ld (VfsLzOutLeft),hl
+ 949++93A9 2A 26 99             ld hl,(VfsLzProduced)
+ 950++93AC 09                   add hl,bc
+ 951++93AD 38 19                jr c,.bad
+ 952++93AF 22 26 99             ld (VfsLzProduced),hl
+ 953++93B2 78                   ld a,b
+ 954++93B3 B1                   or c
+ 955++93B4 28 10                jr z,.done
+ 956++93B6 2A 1E 99             ld hl,(VfsLzSrcPtr)
+ 957++93B9 ED 5B 22 99          ld de,(VfsLzOutPtr)
+ 958++93BD ED B0                ldir
+ 959++93BF 22 1E 99             ld (VfsLzSrcPtr),hl
+ 960++93C2 ED 53 22 99          ld (VfsLzOutPtr),de
+ 961++93C6              .done:
+ 962++93C6 B7                   or a
+ 963++93C7 C9                   ret
+ 964++93C8              .bad:
+ 965++93C8 37                   scf
+ 966++93C9 C9                   ret
+ 967++93CA
+ 968++93CA              ; CRC-16/CCITT-FALSE: poly #1021, init #FFFF. Вход HL/BC, выход DE.
+ 969++93CA              Vfs_Crc16:
+ 970++93CA 11 FF FF             ld de,#FFFF
+ 971++93CD              .byte:
+ 972++93CD 78                   ld a,b
+ 973++93CE B1                   or c
+ 974++93CF C8                   ret z
+ 975++93D0 7A                   ld a,d
+ 976++93D1 AE                   xor (hl)
+ 977++93D2 57                   ld d,a
+ 978++93D3 23                   inc hl
+ 979++93D4 C5                   push bc
+ 980++93D5 06 08                ld b,8
+ 981++93D7              .bit:
+ 982++93D7 CB 23                sla e
+ 983++93D9 CB 12                rl d
+ 984++93DB 30 08                jr nc,.next
+ 985++93DD 7A                   ld a,d
+ 986++93DE EE 10                xor #10
+ 987++93E0 57                   ld d,a
+ 988++93E1 7B                   ld a,e
+ 989++93E2 EE 21                xor #21
+ 990++93E4 5F                   ld e,a
+ 991++93E5              .next:
+ 992++93E5 10 F0                djnz .bit
+ 993++93E7 C1                   pop bc
+ 994++93E8 0B                   dec bc
+ 995++93E9 18 E2                jr .byte
+ 996++93EB
+ 997++93EB              ; Page1 всегда заново отображается перед записью: UI/API могли сменить #C000.
+ 998++93EB              Vfs_MapData:
+ 999++93EB 3E 01                ld a,1
+1000++93ED C3 BB AA             jp WC_MNGC_PL
+1001++93F0
+1002++93F0              ; Опубликовать накопленные 1..16 КиБ одним APPEND. Page1 сначала переносится из
+1003++93F0              ; #C000 в допустимое для API 76 окно #8000. Пока code-page отсутствует в #8000,
+1004++93F0              ; трамплин исполняется из её alias в #C000 и вызывает только фиксированный API.
+1005++93F0              ; Выход: Z — записано/буфер пуст; NZ — ошибка, повтор блока запрещён.
+1006++93F0              Vfs_WriteFlush:
+1007++93F0 ED 4B 06 99          ld bc,(VfsWriteCount)
+1008++93F4 78                   ld a,b
+1009++93F5 B1                   or c
+1010++93F6 C8                   ret z
+1011++93F7 AF                   xor a
+1012++93F8 CD BB AA             call WC_MNGC_PL                   ; страница page0/code -> #C000
+1013++93FB C3 FE D3             jp Vfs_WriteFlush_C + #4000
+1014++93FE
+1015++93FE              ; Один APPEND на весь накопленный буфер. Дробление на куски меньше сектора
+1016++93FE              ; здесь было — как обход подозрения на порчу при многоблочной записи. Подозрение
+1017++93FE              ; снято проверкой на железе: 20000, 40000 и 80000 байт записались и прочитались
+1018++93FE              ; обратно побайтово, а скорость с кусками и без них одинаковая, потому что
+1019++93FE              ; межвызовный LBA-кэш CORE32 убрал стоимость повторных дописываний. Оставлен
+1020++93FE              ; штатный путь: меньше вызовов API и меньше кода.
+1021++93FE              Vfs_WriteFlush_C:
+1022++93FE 3E 01                ld a,1
+1023++9400 08                   ex af,af'
+1024++9401 3E 4F                ld a,FN_MNG8_PL
+1025++9403 CD 06 60             call WC_API                       ; страница page1/data -> #8000
+1026++9406 21 00 80             ld hl,#8000
+1027++9409 ED 4B 06 D9          ld bc,(VfsWriteCount+#4000)       ; переменная в alias страницы page0
+1028++940D 3E 4C                ld a,FN_APPEND
+1029++940F CD 06 60             call WC_API                       ; wrapper #8xxx сейчас недоступен
+1030++9412 F5                   push af
+1031++9413 AF                   xor a
+1032++9414 08                   ex af,af'
+1033++9415 3E 4F                ld a,FN_MNG8_PL
+1034++9417 CD 06 60             call WC_API                       ; страница page0/code -> #8000
+1035++941A F1                   pop af
+1036++941B C3 1E 94             jp Vfs_WriteFlush_Resume
+1037++941E
+1038++941E              Vfs_WriteFlush_Resume:
+1039++941E F5                   push af
+1040++941F CD EB 93             call Vfs_MapData                  ; page1/data обратно -> #C000
+1041++9422 F1                   pop af
+1042++9423 28 07                jr z,.stored
+1043++9425 3E 01                ld a,1
+1044++9427 32 08 99             ld (VfsWriteFailed),a
+1045++942A B7                   or a
+1046++942B C9                   ret
+1047++942C              .stored:
+1048++942C 21 00 00             ld hl,0
+1049++942F 22 06 99             ld (VfsWriteCount),hl
+1050++9432 AF                   xor a
+1051++9433 C9                   ret
+1052++9434
+1053++9434              Vfs_WriteReset:
+1054++9434 21 00 00             ld hl,0
+1055++9437 22 06 99             ld (VfsWriteCount),hl
+1056++943A 22 12 99             ld (VfsBlockReceived),hl
+1057++943D 22 0E 99             ld (VfsBlockRawLen),hl
+1058++9440 22 10 99             ld (VfsBlockStoredLen),hl
+1059++9443 AF                   xor a
+1060++9444 32 08 99             ld (VfsWriteFailed),a
+1061++9447 32 0A 99             ld (VfsBlockActive),a
+1062++944A 32 09 99             ld (VfsExpectedSeq),a
+1063++944D 32 0C 99             ld (VfsBlockSeq),a
+1064++9450 C9                   ret
+1065++9451
+1066++9451              Vfs_Close:
+1067++9451 3E 53                ld a,VFS_CLOSE
+1068++9453 32 F2 94             ld (VfsCmd),a
+1069++9456 0E 00                ld c,VFS_OK
+1070++9458 3A F4 94             ld a,(VfsMode)
+1071++945B FE 01                cp 1
+1072++945D 20 24                jr nz,.reset
+1073++945F
+1074++945F                      ; Пустой payload сохраняет старый контракт и означает commit.
+1075++945F                      ; Payload [0] — abort: остаток не пишется, частичный файл удалит ESP.
+1076++945F 2A 7A 88             ld hl,(ProtoRxLen)
+1077++9462 7C                   ld a,h
+1078++9463 B5                   or l
+1079++9464 28 06                jr z,.commit
+1080++9466 3A 85 89             ld a,(ProtoBuf)
+1081++9469 B7                   or a
+1082++946A 28 17                jr z,.reset
+1083++946C              .commit:
+1084++946C 3A 08 99             ld a,(VfsWriteFailed)
+1085++946F B7                   or a
+1086++9470 20 0F                jr nz,.failed
+1087++9472 3A 0A 99             ld a,(VfsBlockActive)
+1088++9475 B7                   or a
+1089++9476 20 09                jr nz,.failed
+1090++9478 CD F0 93             call Vfs_WriteFlush              ; последний фактический остаток
+1091++947B 20 04                jr nz,.failed
+1092++947D                      ; APPEND/WC_API вправе менять BC. После успешного flush нельзя
+1093++947D                      ; отправлять его случайный C как статус CLOSE (на железе пришёл #AF).
+1094++947D 0E 00                ld c,VFS_OK
+1095++947F 18 02                jr .reset
+1096++9481              .failed:
+1097++9481 0E 01                ld c,VFS_FAIL
+1098++9483              .reset:
+1099++9483 C5                   push bc
+1100++9484 CD 34 94             call Vfs_WriteReset
+1101++9487 AF                   xor a
+1102++9488 32 F4 94             ld (VfsMode),a
+1103++948B 21 00 00             ld hl,0
+1104++948E 22 3B A3             ld (FileRemaining),hl
+1105++9491 22 3D A3             ld (FileRemaining+2),hl
+1106++9494 C1                   pop bc
+1107++9495 3E 53                ld a,VFS_CLOSE
+1108++9497 C3 B9 8D             jp Vfs_Reply1
+1109++949A
+1110++949A              Vfs_Delete:
+1111++949A 3E 54                ld a,VFS_DELETE
+1112++949C 32 F2 94             ld (VfsCmd),a
+1113++949F AF                   xor a
+1114++94A0 CD 8E 8E             call Vfs_Locate
+1115++94A3 DA CE 8D             jp c,Vfs_Refuse
+1116++94A6 CA CE 8D             jp z,Vfs_Refuse                 ; корень удалять нельзя
+1117++94A9 CD D7 9C             call Fs_SelectWork
+1118++94AC 21 31 A1             ld hl,FsEntry
+1119++94AF CD 87 AA             call WC_FENTRY
+1120++94B2 CA CE 8D             jp z,Vfs_Refuse
+1121++94B5 21 31 A1             ld hl,FsEntry
+1122++94B8 CD A5 AA             call WC_DELETE
+1123++94BB CA CE 8D             jp z,Vfs_Refuse
+1124++94BE 3E 54                ld a,VFS_DELETE
+1125++94C0 0E 00                ld c,VFS_OK
+1126++94C2 C3 B9 8D             jp Vfs_Reply1
+1127++94C5
+1128++94C5              Vfs_Mkdir:
+1129++94C5 3E 55                ld a,VFS_MKDIR
+1130++94C7 32 F2 94             ld (VfsCmd),a
+1131++94CA 21 85 89             ld hl,ProtoBuf
+1132++94CD CD FF 8D             call Vfs_TakePath
+1133++94D0 DA CE 8D             jp c,Vfs_Refuse
+1134++94D3 CD DF 9C             call Fs_ResetRoot
+1135++94D6 CD 17 8E             call Vfs_SplitPath
+1136++94D9 DA CE 8D             jp c,Vfs_Refuse
+1137++94DC CA CE 8D             jp z,Vfs_Refuse                 ; корень уже существует
+1138++94DF CD D7 9C             call Fs_SelectWork
+1139++94E2 21 F6 95             ld hl,VfsName                   ; API 73: только имя с нулём
+1140++94E5 CD 9B AA             call WC_MKDIR
+1141++94E8 C2 CE 8D             jp nz,Vfs_Refuse
+1142++94EB 3E 55                ld a,VFS_MKDIR
+1143++94ED 0E 00                ld c,VFS_OK
+1144++94EF C3 B9 8D             jp Vfs_Reply1
+1145++94F2
+1146++94F2              ; --- данные ------------------------------------------------------------------
+1147++94F2
+1148++94F2 00           VfsCmd:         db 0                    ; обрабатываемая команда
+1149++94F3 00           VfsAttr:        db 0                    ; атрибут для FENTRY
+1150++94F4 00           VfsMode:        db 0                    ; режим OPEN: 0=чтение, 1=запись
+1151++94F5 00           VfsHasName:     db 0
+1152++94F6 00 00 00...  VfsPath:        ds PATH_SIZE
+1153++95F6 00 00 00...  VfsName:        ds PATH_SIZE
+1154++96F6 00 00 00...  VfsBuf:         ds IO_SIZE+16           ; тело ответа: статус + сектор либо имя
+1155++9906 00 00        VfsWriteCount:  dw 0                    ; распаковано в page1:#C000 (0..#4000)
+1156++9908 00           VfsWriteFailed: db 0                    ; APPEND уже отказал: вслепую не повторять
+1157++9909 00           VfsExpectedSeq: db 0
+1158++990A 00           VfsBlockActive: db 0
+1159++990B 00           VfsBlockKind:   db 0
+1160++990C 00           VfsBlockSeq:    db 0
+1161++990D 00           VfsReplySeq:    db 0
+1162++990E 00 00        VfsBlockRawLen: dw 0
+1163++9910              VfsBlockStoredLen:
+1164++9910 00 00                        dw 0
+1165++9912              VfsBlockReceived:
+1166++9912 00 00                        dw 0
+1167++9914              VfsBlockNewReceived:
+1168++9914 00 00                        dw 0
+1169++9916 00 00        VfsBlockPart:   dw 0
+1170++9918 00 00        VfsBlockCrc:    dw 0
+1171++991A              VfsBlockNewCount:
+1172++991A 00 00                        dw 0
+1173++991C 00 00        VfsOutStart:    dw 0
+1174++991E 00 00        VfsLzSrcPtr:    dw 0
+1175++9920 00 00        VfsLzSrcLeft:   dw 0
+1176++9922 00 00        VfsLzOutPtr:    dw 0
+1177++9924 00 00        VfsLzOutLeft:   dw 0
+1178++9926 00 00        VfsLzProduced:  dw 0
+1179++9928 00 00        VfsLzOffset:    dw 0
+1180++992A 00 00        VfsLzLength:    dw 0
+1181++992C 00           VfsLzToken:     db 0
+1182++992D 00 00 00...                  ALIGN 512
+1183++9A00 00 00 00...  VfsCompBuf:     ds VFS_BLOCK_SIZE        ; максимум одного RAW/LZ4 блока
+1184++9C00
+# file closed: vfs.asm
+ 392+ 9C00                      INCLUDE "fs.asm"
+# file opened: fs.asm
+   1++9C00              ; Файловый слой плагина: работа с SD только через DOS API Wild Commander.
+   2++9C00              ;
+   3++9C00              ; WC для этого проекта — чёрный ящик: прямых обращений к портам SD здесь нет.
+   4++9C00              ; Возможности записи ограничены самим API: создать файл нулевой длины и
+   5++9C00              ; дописывать в конец (MKFILE + APPEND). Перезаписи середины файла нет, поэтому
+   6++9C00              ; загрузка идёт строго последовательными блоками.
+   7++9C00              ;
+   8++9C00              ; Процедуры перенесены из прежнего ftp_commands.asm без изменения логики:
+   9++9C00              ; FTP-протокол ушёл на ESP, а разбор путей и файловые операции остались здесь.
+  10++9C00
+  11++9C00              PATH_SIZE   equ 256                     ; предел длины пути и имени
+  12++9C00              IO_SIZE     equ 512                     ; сектор FAT и размер одного LOAD512
+  13++9C00
+  14++9C00              Utf8_ToOemInPlace:
+  15++9C00 E5                   push hl
+  16++9C01 D1                   pop de
+  17++9C02              .next:
+  18++9C02 7E                   ld a,(hl)
+  19++9C03 23                   inc hl
+  20++9C04 B7                   or a
+  21++9C05 28 3C                jr z,.done
+  22++9C07 FE 80                cp #80
+  23++9C09 38 34                jr c,.store
+  24++9C0B FE D0                cp #D0
+  25++9C0D 28 06                jr z,.lead_d0
+  26++9C0F FE D1                cp #D1
+  27++9C11 28 14                jr z,.lead_d1
+  28++9C13 18 31                jr .bad
+  29++9C15              .lead_d0:
+  30++9C15 7E                   ld a,(hl)
+  31++9C16 23                   inc hl
+  32++9C17 FE 81                cp #81
+  33++9C19 28 1E                jr z,.upper_yo
+  34++9C1B FE 90                cp #90
+  35++9C1D 38 27                jr c,.bad
+  36++9C1F FE C0                cp #C0
+  37++9C21 30 23                jr nc,.bad
+  38++9C23 D6 10                sub #10
+  39++9C25 18 18                jr .store
+  40++9C27              .lead_d1:
+  41++9C27 7E                   ld a,(hl)
+  42++9C28 23                   inc hl
+  43++9C29 FE 91                cp #91
+  44++9C2B 28 10                jr z,.lower_yo
+  45++9C2D FE 80                cp #80
+  46++9C2F 38 15                jr c,.bad
+  47++9C31 FE 90                cp #90
+  48++9C33 30 11                jr nc,.bad
+  49++9C35 C6 60                add a,#60
+  50++9C37 18 06                jr .store
+  51++9C39              .upper_yo:
+  52++9C39 3E F0                ld a,#F0
+  53++9C3B 18 02                jr .store
+  54++9C3D              .lower_yo:
+  55++9C3D 3E F1                ld a,#F1
+  56++9C3F              .store:
+  57++9C3F 12                   ld (de),a
+  58++9C40 13                   inc de
+  59++9C41 18 BF                jr .next
+  60++9C43              .done:
+  61++9C43 12                   ld (de),a
+  62++9C44 B7                   or a
+  63++9C45 C9                   ret
+  64++9C46              .bad:
+  65++9C46 3E 3F                ld a,'?'
+  66++9C48 12                   ld (de),a
+  67++9C49 13                   inc de
+  68++9C4A AF                   xor a
+  69++9C4B 12                   ld (de),a
+  70++9C4C 37                   scf
+  71++9C4D C9                   ret
+  72++9C4E
+  73++9C4E              ; Копировать внутреннюю строку CP866 из HL в сетевой UTF-8 по адресу DE без
+  74++9C4E              ; завершающего нуля. Неподдерживаемые служебные знаки CP866 заменяются на `?`.
+  75++9C4E
+  76++9C4E              Oem_CopyUtf8NoTerm:
+  77++9C4E              .next:
+  78++9C4E 7E                   ld a,(hl)
+  79++9C4F 23                   inc hl
+  80++9C50 B7                   or a
+  81++9C51 C8                   ret z
+  82++9C52 FE 80                cp #80
+  83++9C54 38 3A                jr c,.store
+  84++9C56 FE B0                cp #B0
+  85++9C58 38 14                jr c,.d0_russian
+  86++9C5A FE E0                cp #E0
+  87++9C5C 38 0C                jr c,.unsupported
+  88++9C5E FE F0                cp #F0
+  89++9C60 38 16                jr c,.d1_russian
+  90++9C62 FE F0                cp #F0
+  91++9C64 28 1C                jr z,.upper_yo
+  92++9C66 FE F1                cp #F1
+  93++9C68 28 20                jr z,.lower_yo
+  94++9C6A              .unsupported:
+  95++9C6A 3E 3F                ld a,'?'
+  96++9C6C 18 22                jr .store
+  97++9C6E              .d0_russian:
+  98++9C6E 4F                   ld c,a
+  99++9C6F 3E D0                ld a,#D0
+ 100++9C71 12                   ld (de),a
+ 101++9C72 13                   inc de
+ 102++9C73 79                   ld a,c
+ 103++9C74 C6 10                add a,#10
+ 104++9C76 18 18                jr .store
+ 105++9C78              .d1_russian:
+ 106++9C78 4F                   ld c,a
+ 107++9C79 3E D1                ld a,#D1
+ 108++9C7B 12                   ld (de),a
+ 109++9C7C 13                   inc de
+ 110++9C7D 79                   ld a,c
+ 111++9C7E D6 60                sub #60
+ 112++9C80 18 0E                jr .store
+ 113++9C82              .upper_yo:
+ 114++9C82 3E D0                ld a,#D0
+ 115++9C84 12                   ld (de),a
+ 116++9C85 13                   inc de
+ 117++9C86 3E 81                ld a,#81
+ 118++9C88 18 06                jr .store
+ 119++9C8A              .lower_yo:
+ 120++9C8A 3E D1                ld a,#D1
+ 121++9C8C 12                   ld (de),a
+ 122++9C8D 13                   inc de
+ 123++9C8E 3E 91                ld a,#91
+ 124++9C90              .store:
+ 125++9C90 12                   ld (de),a
+ 126++9C91 13                   inc de
+ 127++9C92 18 BA                jr .next
+ 128++9C94
+ 129++9C94              String_Equals:
+ 130++9C94              .loop:
+ 131++9C94 1A                   ld a,(de)
+ 132++9C95 BE                   cp (hl)
+ 133++9C96 C0                   ret nz
+ 134++9C97 B7                   or a
+ 135++9C98 C8                   ret z
+ 136++9C99 13                   inc de
+ 137++9C9A 23                   inc hl
+ 138++9C9B 18 F7                jr .loop
+ 139++9C9D
+ 140++9C9D              ; Все ответы FTP уходят только по control-каналу. Вход: HL — байты, BC — длина.
+ 141++9C9D
+ 142++9C9D              File_Min256:
+ 143++9C9D E5                   push hl
+ 144++9C9E 3A 3D A3             ld a,(FileRemaining+2)
+ 145++9CA1 47                   ld b,a
+ 146++9CA2 3A 3E A3             ld a,(FileRemaining+3)
+ 147++9CA5 B0                   or b
+ 148++9CA6 20 10                jr nz,.full
+ 149++9CA8 2A 3B A3             ld hl,(FileRemaining)
+ 150++9CAB 7C                   ld a,h
+ 151++9CAC B7                   or a
+ 152++9CAD 20 09                jr nz,.full
+ 153++9CAF 7D                   ld a,l
+ 154++9CB0 B7                   or a
+ 155++9CB1 28 0A                jr z,.zero
+ 156++9CB3 4D                   ld c,l
+ 157++9CB4 06 00                ld b,0
+ 158++9CB6 18 08                jr .done
+ 159++9CB8              .full:
+ 160++9CB8 01 00 01             ld bc,256
+ 161++9CBB 18 03                jr .done
+ 162++9CBD              .zero:
+ 163++9CBD 01 00 00             ld bc,0
+ 164++9CC0              .done:
+ 165++9CC0 E1                   pop hl
+ 166++9CC1 C9                   ret
+ 167++9CC2
+ 168++9CC2              File_SubBC:
+ 169++9CC2 2A 3B A3             ld hl,(FileRemaining)
+ 170++9CC5 B7                   or a
+ 171++9CC6 ED 42                sbc hl,bc
+ 172++9CC8 22 3B A3             ld (FileRemaining),hl
+ 173++9CCB 2A 3D A3             ld hl,(FileRemaining+2)
+ 174++9CCE 01 00 00             ld bc,0
+ 175++9CD1 ED 42                sbc hl,bc
+ 176++9CD3 22 3D A3             ld (FileRemaining+2),hl
+ 177++9CD6 C9                   ret
+ 178++9CD7
+ 179++9CD7              ; Загрузить файл потоково. ESP передаёт подтверждаемые фрагменты по 256 байт,
+ 180++9CD7              ; VFS накапливает 512 байт перед APPEND, а заполненное TCP-кольцо создаёт штатное
+ 181++9CD7              ; обратное давление. Замена не транзакционная: старый файл удаляется при OPEN.
+ 182++9CD7
+ 183++9CD7              Fs_SelectWork:
+ 184++9CD7 16 00                ld d,0
+ 185++9CD9 01 FF FF             ld bc,#FFFF
+ 186++9CDC C3 82 AA             jp WC_STREAM
+ 187++9CDF
+ 188++9CDF              ; Вернуть оба потока WC и текстовый CwdPath к корню выбранного FTP-тома.
+ 189++9CDF
+ 190++9CDF              Fs_ResetRoot:
+ 191++9CDF CD 0D A7             call Config_RootBothStreams
+ 192++9CE2 21 F1 9E             ld hl,CwdPath
+ 193++9CE5 36 2F                ld (hl),'/'
+ 194++9CE7 23                   inc hl
+ 195++9CE8 36 00                ld (hl),0
+ 196++9CEA AF                   xor a
+ 197++9CEB 32 F0 9E             ld (CwdDepth),a
+ 198++9CEE C9                   ret
+ 199++9CEF
+ 200++9CEF              ; HL — путь. Поддерживаются абсолютная и относительная формы, компоненты '.' и '..'.
+ 201++9CEF              ; Абсолютный путь сначала сбрасывает поток в корень. Каждый компонент длиной не
+ 202++9CEF              ; более 63 байтов проверяется через FAT. Переход `..` из корня остаётся в корне,
+ 203++9CEF              ; что не позволяет FTP-клиенту выйти к другому устройству/панели WC.
+ 204++9CEF
+ 205++9CEF              Fs_ChangePath:
+ 206++9CEF 7E                   ld a,(hl)
+ 207++9CF0 B7                   or a
+ 208++9CF1 28 58                jr z,.failed
+ 209++9CF3 FE 2F                cp '/'
+ 210++9CF5 20 0D                jr nz,.component
+ 211++9CF7 E5                   push hl
+ 212++9CF8 CD DF 9C             call Fs_ResetRoot
+ 213++9CFB E1                   pop hl
+ 214++9CFC              .skip_slash:
+ 215++9CFC 7E                   ld a,(hl)
+ 216++9CFD FE 2F                cp '/'
+ 217++9CFF 20 03                jr nz,.component
+ 218++9D01 23                   inc hl
+ 219++9D02 18 F8                jr .skip_slash
+ 220++9D04              .component:
+ 221++9D04 7E                   ld a,(hl)
+ 222++9D05 B7                   or a
+ 223++9D06 C8                   ret z
+ 224++9D07 11 F1 A0             ld de,PathComponent
+ 225++9D0A 06 3F                ld b,63
+ 226++9D0C              .copy:
+ 227++9D0C 7E                   ld a,(hl)
+ 228++9D0D B7                   or a
+ 229++9D0E 28 0B                jr z,.component_done
+ 230++9D10 FE 2F                cp '/'
+ 231++9D12 28 07                jr z,.component_done
+ 232++9D14 12                   ld (de),a
+ 233++9D15 13                   inc de
+ 234++9D16 23                   inc hl
+ 235++9D17 10 F3                djnz .copy
+ 236++9D19 18 30                jr .failed
+ 237++9D1B              .component_done:
+ 238++9D1B AF                   xor a
+ 239++9D1C 12                   ld (de),a
+ 240++9D1D E5                   push hl
+ 241++9D1E 21 F1 A0             ld hl,PathComponent
+ 242++9D21 11 E7 9E             ld de,PathDot
+ 243++9D24 CD 94 9C             call String_Equals
+ 244++9D27 28 1A                jr z,.component_ok
+ 245++9D29 21 F1 A0             ld hl,PathComponent
+ 246++9D2C 11 E9 9E             ld de,PathDotDot
+ 247++9D2F CD 94 9C             call String_Equals
+ 248++9D32 28 0A                jr z,.parent
+ 249++9D34 21 F1 A0             ld hl,PathComponent
+ 250++9D37 CD 4D 9D             call Fs_EnterDirectory
+ 251++9D3A 38 0E                jr c,.component_fail
+ 252++9D3C 18 05                jr .component_ok
+ 253++9D3E              .parent:
+ 254++9D3E CD 7B 9D             call Fs_ChangeToParent
+ 255++9D41 38 07                jr c,.component_fail
+ 256++9D43              .component_ok:
+ 257++9D43 E1                   pop hl
+ 258++9D44 7E                   ld a,(hl)
+ 259++9D45 B7                   or a
+ 260++9D46 C8                   ret z
+ 261++9D47 23                   inc hl
+ 262++9D48 18 B2                jr .skip_slash
+ 263++9D4A              .component_fail:
+ 264++9D4A E1                   pop hl
+ 265++9D4B              .failed:
+ 266++9D4B 37                   scf
+ 267++9D4C C9                   ret
+ 268++9D4D
+ 269++9D4D              ; Войти в один проверенный компонент каталога и синхронно обновить CwdPath.
+ 270++9D4D
+ 271++9D4D              Fs_EnterDirectory:
+ 272++9D4D CD B9 9D             call Path_CanAppend
+ 273++9D50 D8                   ret c
+ 274++9D51 E5                   push hl
+ 275++9D52 11 32 A1             ld de,FsEntry+1
+ 276++9D55 3E 10                ld a,#10
+ 277++9D57 32 31 A1             ld (FsEntry),a
+ 278++9D5A CD 51 A7             call CopyZ
+ 279++9D5D CD D7 9C             call Fs_SelectWork
+ 280++9D60 21 31 A1             ld hl,FsEntry
+ 281++9D63 CD 87 AA             call WC_FENTRY
+ 282++9D66 28 10                jr z,.failed_pop
+ 283++9D68 CD 91 AA             call WC_GDIR
+ 284++9D6B E1                   pop hl
+ 285++9D6C CD 9C 9D             call Path_Append
+ 286++9D6F 3A F0 9E             ld a,(CwdDepth)
+ 287++9D72 3C                   inc a
+ 288++9D73 32 F0 9E             ld (CwdDepth),a
+ 289++9D76 B7                   or a
+ 290++9D77 C9                   ret
+ 291++9D78              .failed_pop:
+ 292++9D78 E1                   pop hl
+ 293++9D79 37                   scf
+ 294++9D7A C9                   ret
+ 295++9D7B
+ 296++9D7B              ; Подняться на один FAT-каталог. При CwdDepth=0 операция успешна, но поток
+ 297++9D7B              ; остаётся в FTP-корне — стандартное безопасное поведение для `CWD ..`.
+ 298++9D7B
+ 299++9D7B              Fs_ChangeToParent:
+ 300++9D7B 3A F0 9E             ld a,(CwdDepth)
+ 301++9D7E B7                   or a
+ 302++9D7F C8                   ret z                            ; корень является родителем самому себе
+ 303++9D80 CD D7 9C             call Fs_SelectWork
+ 304++9D83 21 EC 9E             ld hl,FsParentEntry
+ 305++9D86 CD 87 AA             call WC_FENTRY
+ 306++9D89 28 0F                jr z,.failed
+ 307++9D8B CD 91 AA             call WC_GDIR
+ 308++9D8E CD E7 9D             call Path_RemoveLast
+ 309++9D91 3A F0 9E             ld a,(CwdDepth)
+ 310++9D94 3D                   dec a
+ 311++9D95 32 F0 9E             ld (CwdDepth),a
+ 312++9D98 B7                   or a
+ 313++9D99 C9                   ret
+ 314++9D9A              .failed:
+ 315++9D9A 37                   scf
+ 316++9D9B C9                   ret
+ 317++9D9C
+ 318++9D9C              ; Добавить компонент HL к CwdPath, вставив `/`, кроме случая самого корня.
+ 319++9D9C
+ 320++9D9C              Path_Append:
+ 321++9D9C E5                   push hl
+ 322++9D9D 11 F1 9E             ld de,CwdPath
+ 323++9DA0              .end:
+ 324++9DA0 1A                   ld a,(de)
+ 325++9DA1 B7                   or a
+ 326++9DA2 28 03                jr z,.at_end
+ 327++9DA4 13                   inc de
+ 328++9DA5 18 F9                jr .end
+ 329++9DA7              .at_end:
+ 330++9DA7 7B                   ld a,e
+ 331++9DA8 FE F2                cp low (CwdPath+1)
+ 332++9DAA 20 05                jr nz,.add_slash
+ 333++9DAC 7A                   ld a,d
+ 334++9DAD FE 9E                cp high (CwdPath+1)
+ 335++9DAF 28 04                jr z,.copy
+ 336++9DB1              .add_slash:
+ 337++9DB1 3E 2F                ld a,'/'
+ 338++9DB3 12                   ld (de),a
+ 339++9DB4 13                   inc de
+ 340++9DB5              .copy:
+ 341++9DB5 E1                   pop hl
+ 342++9DB6 C3 51 A7             jp CopyZ
+ 343++9DB9
+ 344++9DB9              ; Проверить, поместятся ли компонент, возможный разделитель и завершающий ноль
+ 345++9DB9              ; в CwdPath. Входной указатель HL сохраняется. Выход: CF=1 — места недостаточно.
+ 346++9DB9
+ 347++9DB9              Path_CanAppend:
+ 348++9DB9 E5                   push hl
+ 349++9DBA 11 F1 9E             ld de,CwdPath
+ 350++9DBD              .find_end:
+ 351++9DBD 1A                   ld a,(de)
+ 352++9DBE B7                   or a
+ 353++9DBF 28 03                jr z,.at_end
+ 354++9DC1 13                   inc de
+ 355++9DC2 18 F9                jr .find_end
+ 356++9DC4              .at_end:
+ 357++9DC4 7B                   ld a,e
+ 358++9DC5 FE F2                cp low (CwdPath+1)
+ 359++9DC7 20 05                jr nz,.need_slash
+ 360++9DC9 7A                   ld a,d
+ 361++9DCA FE 9E                cp high (CwdPath+1)
+ 362++9DCC 28 01                jr z,.check_byte
+ 363++9DCE              .need_slash:
+ 364++9DCE 13                   inc de
+ 365++9DCF              .check_byte:
+ 366++9DCF 7A                   ld a,d
+ 367++9DD0 FE 9F                cp high (CwdPath+PATH_SIZE)
+ 368++9DD2 38 07                jr c,.room
+ 369++9DD4 20 0E                jr nz,.overflow
+ 370++9DD6 7B                   ld a,e
+ 371++9DD7 FE F1                cp low (CwdPath+PATH_SIZE)
+ 372++9DD9 30 09                jr nc,.overflow
+ 373++9DDB              .room:
+ 374++9DDB 7E                   ld a,(hl)
+ 375++9DDC 23                   inc hl
+ 376++9DDD 13                   inc de
+ 377++9DDE B7                   or a
+ 378++9DDF 20 EE                jr nz,.check_byte
+ 379++9DE1 E1                   pop hl
+ 380++9DE2 B7                   or a
+ 381++9DE3 C9                   ret
+ 382++9DE4              .overflow:
+ 383++9DE4 E1                   pop hl
+ 384++9DE5 37                   scf
+ 385++9DE6 C9                   ret
+ 386++9DE7
+ 387++9DE7              ; Удалить последний текстовый компонент CwdPath, сохранив `/` для корня.
+ 388++9DE7
+ 389++9DE7              Path_RemoveLast:
+ 390++9DE7 21 F1 9E             ld hl,CwdPath
+ 391++9DEA              .find_end:
+ 392++9DEA 7E                   ld a,(hl)
+ 393++9DEB B7                   or a
+ 394++9DEC 28 03                jr z,.back
+ 395++9DEE 23                   inc hl
+ 396++9DEF 18 F9                jr .find_end
+ 397++9DF1              .back:
+ 398++9DF1 2B                   dec hl
+ 399++9DF2 7D                   ld a,l
+ 400++9DF3 FE F1                cp low CwdPath
+ 401++9DF5 20 05                jr nz,.check
+ 402++9DF7 7C                   ld a,h
+ 403++9DF8 FE 9E                cp high CwdPath
+ 404++9DFA 28 12                jr z,.root
+ 405++9DFC              .check:
+ 406++9DFC 7E                   ld a,(hl)
+ 407++9DFD FE 2F                cp '/'
+ 408++9DFF 28 03                jr z,.cut
+ 409++9E01 2B                   dec hl
+ 410++9E02 18 ED                jr .back
+ 411++9E04              .cut:
+ 412++9E04 7D                   ld a,l
+ 413++9E05 FE F1                cp low CwdPath
+ 414++9E07 20 08                jr nz,.zero_here
+ 415++9E09 7C                   ld a,h
+ 416++9E0A FE 9E                cp high CwdPath
+ 417++9E0C 20 03                jr nz,.zero_here
+ 418++9E0E              .root:
+ 419++9E0E 21 F2 9E             ld hl,CwdPath+1
+ 420++9E11              .zero_here:
+ 421++9E11 AF                   xor a
+ 422++9E12 77                   ld (hl),a
+ 423++9E13 C9                   ret
+ 424++9E14
+ 425++9E14              ; A — флаг записи; VfsName копируется в FsEntry.
+ 426++9E14              ; Выход: CF=1 — недопустимое имя.
+ 427++9E14
+ 428++9E14              Fs_MakeEntryFromArgument:
+ 429++9E14 32 31 A1             ld (FsEntry),a
+ 430++9E17 21 F6 95             ld hl,VfsName
+ 431++9E1A CD 29 9E             call Fs_ValidateName
+ 432++9E1D D8                   ret c
+ 433++9E1E 21 F6 95             ld hl,VfsName
+ 434++9E21 11 32 A1             ld de,FsEntry+1
+ 435++9E24 CD 51 A7             call CopyZ
+ 436++9E27 B7                   or a
+ 437++9E28 C9                   ret
+ 438++9E29
+ 439++9E29              ; Проверить имя для операций в текущем каталоге. Запрещены пустая строка, `.`/`..`,
+ 440++9E29              ; управляющие символы, `/`, обратная косая черта и `:`. Разделители путей здесь
+ 441++9E29              ; не допускаются намеренно: навигация выполняется отдельной командой CWD.
+ 442++9E29
+ 443++9E29              Fs_ValidateName:
+ 444++9E29 7E                   ld a,(hl)
+ 445++9E2A B7                   or a
+ 446++9E2B 28 2D                jr z,.bad
+ 447++9E2D 11 E7 9E             ld de,PathDot
+ 448++9E30 E5                   push hl
+ 449++9E31 CD 94 9C             call String_Equals
+ 450++9E34 E1                   pop hl
+ 451++9E35 28 23                jr z,.bad
+ 452++9E37 11 E9 9E             ld de,PathDotDot
+ 453++9E3A E5                   push hl
+ 454++9E3B CD 94 9C             call String_Equals
+ 455++9E3E E1                   pop hl
+ 456++9E3F 28 19                jr z,.bad
+ 457++9E41              .loop:
+ 458++9E41 7E                   ld a,(hl)
+ 459++9E42 B7                   or a
+ 460++9E43 28 13                jr z,.ok
+ 461++9E45 FE 20                cp 32
+ 462++9E47 38 11                jr c,.bad
+ 463++9E49 FE 2F                cp '/'
+ 464++9E4B 28 0D                jr z,.bad
+ 465++9E4D FE 5C                cp #5C
+ 466++9E4F 28 09                jr z,.bad
+ 467++9E51 FE 3A                cp ':'
+ 468++9E53 28 05                jr z,.bad
+ 469++9E55 23                   inc hl
+ 470++9E56 18 E9                jr .loop
+ 471++9E58              .ok:
+ 472++9E58 B7                   or a
+ 473++9E59 C9                   ret
+ 474++9E5A              .bad:
+ 475++9E5A 37                   scf
+ 476++9E5B C9                   ret
+ 477++9E5C
+ 478++9E5C              ; ---------------------------------------------------------------------------
+ 479++9E5C              ; Десятичные преобразования и работа с буферами
+ 480++9E5C              ; ---------------------------------------------------------------------------
+ 481++9E5C
+ 482++9E5C              BufferLengthBC:
+ 483++9E5C                      ; Подсчитать длину, сохранив HL на начале отправляемого буфера.
+ 484++9E5C E5                   push hl
+ 485++9E5D 01 00 00             ld bc,0
+ 486++9E60              .loop:
+ 487++9E60 7E                   ld a,(hl)
+ 488++9E61 B7                   or a
+ 489++9E62 28 04                jr z,.done
+ 490++9E64 23                   inc hl
+ 491++9E65 03                   inc bc
+ 492++9E66 18 F8                jr .loop
+ 493++9E68              .done:
+ 494++9E68 E1                   pop hl
+ 495++9E69 C9                   ret
+ 496++9E6A
+ 497++9E6A              U16_ToDec:
+ 498++9E6A 22 48 A4             ld (NumberTemp),hl
+ 499++9E6D AF                   xor a
+ 500++9E6E 32 4A A4             ld (NumberTemp+2),a
+ 501++9E71 32 4B A4             ld (NumberTemp+3),a
+ 502++9E74 C3 81 9E             jp U32Temp_ToDec
+ 503++9E77
+ 504++9E77              ; HL указывает на 32-битное число от младшего байта; DE принимает ASCII
+ 505++9E77              ; и сдвигается за записанные символы.
+ 506++9E77
+ 507++9E77              U32_ToDec:
+ 508++9E77 D5                   push de
+ 509++9E78 11 48 A4             ld de,NumberTemp
+ 510++9E7B 01 04 00             ld bc,4
+ 511++9E7E ED B0                ldir
+ 512++9E80 D1                   pop de
+ 513++9E81
+ 514++9E81              U32Temp_ToDec:
+ 515++9E81 AF                   xor a
+ 516++9E82 32 4C A4             ld (NumberDigits),a
+ 517++9E85 21 48 A4             ld hl,NumberTemp
+ 518++9E88 CD DF 9E             call U32_IsZero
+ 519++9E8B 20 05                jr nz,.divide
+ 520++9E8D 3E 30                ld a,'0'
+ 521++9E8F 12                   ld (de),a
+ 522++9E90 13                   inc de
+ 523++9E91 C9                   ret
+ 524++9E92              .divide:
+ 525++9E92 CD B4 9E             call Div32By10
+ 526++9E95 F5                   push af
+ 527++9E96 3A 4C A4             ld a,(NumberDigits)
+ 528++9E99 3C                   inc a
+ 529++9E9A 32 4C A4             ld (NumberDigits),a
+ 530++9E9D 21 48 A4             ld hl,NumberTemp
+ 531++9EA0 CD DF 9E             call U32_IsZero
+ 532++9EA3 20 ED                jr nz,.divide
+ 533++9EA5              .emit:
+ 534++9EA5 F1                   pop af
+ 535++9EA6 C6 30                add a,'0'
+ 536++9EA8 12                   ld (de),a
+ 537++9EA9 13                   inc de
+ 538++9EAA 3A 4C A4             ld a,(NumberDigits)
+ 539++9EAD 3D                   dec a
+ 540++9EAE 32 4C A4             ld (NumberDigits),a
+ 541++9EB1 20 F2                jr nz,.emit
+ 542++9EB3 C9                   ret
+ 543++9EB4
+ 544++9EB4              ; Разделить NumberTemp на 10 и вернуть остаток в A.
+ 545++9EB4
+ 546++9EB4              Div32By10:
+ 547++9EB4 D5                   push de
+ 548++9EB5 DD 21 4B A4          ld ix,NumberTemp+3
+ 549++9EB9 0E 04                ld c,4
+ 550++9EBB AF                   xor a
+ 551++9EBC              .byte:
+ 552++9EBC 67                   ld h,a
+ 553++9EBD DD 6E 00             ld l,(ix+0)
+ 554++9EC0 06 00                ld b,0
+ 555++9EC2              .subtract:
+ 556++9EC2 7C                   ld a,h
+ 557++9EC3 B7                   or a
+ 558++9EC4 20 05                jr nz,.can_subtract
+ 559++9EC6 7D                   ld a,l
+ 560++9EC7 FE 0A                cp 10
+ 561++9EC9 38 09                jr c,.byte_done
+ 562++9ECB              .can_subtract:
+ 563++9ECB 11 0A 00             ld de,10
+ 564++9ECE B7                   or a
+ 565++9ECF ED 52                sbc hl,de
+ 566++9ED1 04                   inc b
+ 567++9ED2 18 EE                jr .subtract
+ 568++9ED4              .byte_done:
+ 569++9ED4 DD 70 00             ld (ix+0),b
+ 570++9ED7 7D                   ld a,l
+ 571++9ED8 DD 2B                dec ix
+ 572++9EDA 0D                   dec c
+ 573++9EDB 20 DF                jr nz,.byte
+ 574++9EDD D1                   pop de
+ 575++9EDE C9                   ret
+ 576++9EDF
+ 577++9EDF              ; HL указывает на четыре байта. Z, если значение равно нулю.
+ 578++9EDF
+ 579++9EDF              U32_IsZero:
+ 580++9EDF 7E                   ld a,(hl)
+ 581++9EE0 23                   inc hl
+ 582++9EE1 B6                   or (hl)
+ 583++9EE2 23                   inc hl
+ 584++9EE3 B6                   or (hl)
+ 585++9EE4 23                   inc hl
+ 586++9EE5 B6                   or (hl)
+ 587++9EE6 C9                   ret
+ 588++9EE7
+ 589++9EE7              ; ---------------------------------------------------------------------------
+ 590++9EE7              ; Строки протокола и состояние
+ 591++9EE7              ; ---------------------------------------------------------------------------
+ 592++9EE7
+ 593++9EE7
+ 594++9EE7              ; --- данные файлового слоя ---------------------------------------------------
+ 595++9EE7
+ 596++9EE7 2E 00        PathDot:         db ".",0
+ 597++9EE9 2E 2E 00     PathDotDot:      db "..",0
+ 598++9EEC 10 2E 2E 00  FsParentEntry:   db #10,"..",0
+ 599++9EF0
+ 600++9EF0 00           CwdDepth:        db 0                   ; глубина текущего каталога от корня
+ 601++9EF1 00 00 00...  CwdPath:         ds PATH_SIZE           ; текущий путь в кодировке имён WC
+ 602++9FF1 00 00 00...  SavedCwdPath:    ds PATH_SIZE
+ 603++A0F1 00 00 00...  PathComponent:   ds 64                  ; один компонент пути при разборе
+ 604++A131 00 00 00...  FsEntry:         ds PATH_SIZE+1         ; запись для FENTRY: [атрибут][имя,0]
+ 605++A232 00 00 00...  MkFileBuffer:    ds PATH_SIZE+5         ; ABI MKFILE: [атрибут][размер LE32][имя,0]
+ 606++A337
+ 607++A337 00 00 00 00  FileSize:        ds 4                   ; размер открытого файла от WC
+ 608++A33B 00 00 00 00  FileRemaining:   ds 4                   ; сколько осталось прочитать
+ 609++A33F 00 00 00...  DirEntryBuffer:  ds PATH_SIZE+9         ; запись каталога от FINDNEXT
+ 610++A448
+ 611++A448 00 00 00 00  NumberTemp:      ds 4                   ; рабочая память десятичного вывода
+ 612++A44C 00           NumberDigits:    db 0
+ 613++A44D 00 00 00...  FileIoBuffer:    ds IO_SIZE             ; единственный секторный буфер плагина
+ 614++A64D
+# file closed: fs.asm
+ 393+ A64D
+# file closed: webdav_server.asm
+  22  A64D                      INCLUDE "config.asm"
+# file opened: C:\Users\�������������\Desktop\WC\ZiFi ESP-01S\WebDAV Server\..\..\ZiFi Micro Python\Firmware\src/config.asm
+   1+ A64D              ; Чтение /zifi/zifi.ini через файловый поток FAT из Wild Commander.
+   2+ A64D              ; Обязательные ключи сохраняют формат существующих приложений ZiFi:
+   3+ A64D              ;   пример имени сети: SSID: ...
+   4+ A64D              ;   пример пароля: password: ...
+   5+ A64D              ; FTP-параметров в INI нет: сервер всегда использует порт 21 и вход zx/zx.
+   6+ A64D              ;
+   7+ A64D              ; Wild Commander читает FAT через состояние выбранного STREAM. Поток 0 служит
+   8+ A64D              ; текущим каталогом FTP, поток 1 — независимой опорой выбранного тома. Поиск INI
+   9+ A64D              ; перебирает допустимые SD-устройства, а после успеха переводит оба потока в их
+  10+ A64D              ; корень. Это важно: прямого доступа к портам SD в плагине нет.
+  11+ A64D
+  12+ A64D              CONFIG_SECTOR_SIZE equ 512
+  13+ A64D
+  14+ A64D              ; Найти, прочитать и разобрать конфигурацию. Читается один сектор: значение
+  15+ A64D              ; каждого параметра обязано начаться до байта 511. Выход: CF=0 — настройки и
+  16+ A64D              ; CmdCwjap готовы; CF=1 — ConfigError содержит этап ошибки 1..5.
+  17+ A64D              Config_Load:
+  18+ A64D CD C7 A6             call Config_Defaults
+  19+ A650
+  20+ A650                      ; STREAM #FE разрешено вызывать только для начального клонирования
+  21+ A650                      ; активной панели. Повторный вызов вернул бы нас из корня в каталог панели.
+  22+ A650 16 FE                ld d,STREAM_CLONE
+  23+ A652 CD 82 AA             call WC_STREAM
+  24+ A655
+  25+ A655                      ; Сначала проверить SD активной панели, затем SD1 и SD2 Z-Controller.
+  26+ A655                      ; Корень FTP останется на томе с найденным INI.
+  27+ A655 CD D8 A6             call Config_TryActiveSd
+  28+ A658 30 1F                jr nc,.file_open
+  29+ A65A 06 00                ld b,0                         ; SD1 Z-Controller в интерфейсе STREAM
+  30+ A65C CD ED A6             call Config_TryDevice
+  31+ A65F 30 18                jr nc,.file_open
+  32+ A661 06 06                ld b,6                         ; SD2 Z-Controller в интерфейсе STREAM
+  33+ A663 CD ED A6             call Config_TryDevice
+  34+ A666 30 11                jr nc,.file_open
+  35+ A668
+  36+ A668 3A 71 A7             ld a,(ConfigHaveRoot)
+  37+ A66B B7                   or a
+  38+ A66C CA AB A6             jp z,.stream_error
+  39+ A66F 3A 72 A7             ld a,(ConfigDirSeen)
+  40+ A672 B7                   or a
+  41+ A673 CA AF A6             jp z,.directory_error
+  42+ A676 C3 B3 A6             jp .file_error
+  43+ A679
+  44+ A679              .file_open:
+  45+ A679                      ; Размер WC_FENTRY приходит как DE:HL. Для парсера достаточно не более
+  46+ A679                      ; 511 байтов: последний байт сектора резервируется под завершающий ноль.
+  47+ A679 7A                   ld a,d
+  48+ A67A B3                   or e
+  49+ A67B 20 0A                jr nz,.limit_ini
+  50+ A67D 7C                   ld a,h
+  51+ A67E FE 02                cp 2
+  52+ A680 30 05                jr nc,.limit_ini
+  53+ A682 22 76 A7             ld (IniLength),hl
+  54+ A685 18 06                jr .length_ready
+  55+ A687              .limit_ini:
+  56+ A687 21 FF 01             ld hl,CONFIG_SECTOR_SIZE-1
+  57+ A68A 22 76 A7             ld (IniLength),hl
+  58+ A68D              .length_ready:
+  59+ A68D CD 8C AA             call WC_GFILE
+  60+ A690 21 7A A7             ld hl,IniBuffer
+  61+ A693 06 01                ld b,1
+  62+ A695 CD 78 AA             call WC_LOAD512
+  63+ A698 ED 5B 76 A7          ld de,(IniLength)
+  64+ A69C 21 7A A7             ld hl,IniBuffer
+  65+ A69F 19                   add hl,de
+  66+ A6A0 AF                   xor a
+  67+ A6A1 77                   ld (hl),a
+  68+ A6A2
+  69+ A6A2                      ; Тело zifi.ini прочитано целиком в IniBuffer; разбор SSID/пароля/времени
+  70+ A6A2                      ; выполняет ESP. Плагин файл не интерпретирует — только отдаёт как есть.
+  71+ A6A2 AF                   xor a
+  72+ A6A3 32 75 A7             ld (ConfigError),a
+  73+ A6A6 CD BF A6             call Config_RestoreRoot
+  74+ A6A9 B7                   or a
+  75+ A6AA C9                   ret
+  76+ A6AB
+  77+ A6AB              .stream_error:
+  78+ A6AB 3E 01                ld a,1
+  79+ A6AD 18 08                jr .fail
+  80+ A6AF              .directory_error:
+  81+ A6AF 3E 02                ld a,2
+  82+ A6B1 18 04                jr .fail
+  83+ A6B3              .file_error:
+  84+ A6B3 3E 03                ld a,3
+  85+ A6B5 18 00                jr .fail
+  86+ A6B7              .fail:
+  87+ A6B7 32 75 A7             ld (ConfigError),a
+  88+ A6BA CD BF A6             call Config_RestoreRoot
+  89+ A6BD 37                   scf
+  90+ A6BE C9                   ret
+  91+ A6BF
+  92+ A6BF              ; После любой попытки поиска вернуть рабочие потоки в корень найденного тома.
+  93+ A6BF              Config_RestoreRoot:
+  94+ A6BF 3A 71 A7             ld a,(ConfigHaveRoot)
+  95+ A6C2 B7                   or a
+  96+ A6C3 C8                   ret z
+  97+ A6C4 C3 0D A7             jp Config_RootBothStreams
+  98+ A6C7
+  99+ A6C7              ; Установить фиксированные параметры FTP и очистить строки Wi-Fi.
+ 100+ A6C7              Config_Defaults:
+ 101+ A6C7 AF                   xor a
+ 102+ A6C8 32 71 A7             ld (ConfigHaveRoot),a
+ 103+ A6CB 32 72 A7             ld (ConfigDirSeen),a
+ 104+ A6CE 32 75 A7             ld (ConfigError),a
+ 105+ A6D1 21 15 00             ld hl,21
+ 106+ A6D4 22 78 A7             ld (FtpPort),hl
+ 107+ A6D7 C9                   ret
+ 108+ A6D8
+ 109+ A6D8              ; Клонировать активную SD-панель Wild Commander. Номера 1, 2 и 6 обозначают
+ 110+ A6D8              ; соответственно SD1 Z-Controller, SD NeoGS и SD2 Z-Controller.
+ 111+ A6D8              Config_TryActiveSd:
+ 112+ A6D8 3A 73 A7             ld a,(ConfigPanelDevice)
+ 113+ A6DB FE 01                cp 1
+ 114+ A6DD 28 08                jr z,.accepted
+ 115+ A6DF FE 02                cp 2
+ 116+ A6E1 28 04                jr z,.accepted
+ 117+ A6E3 FE 06                cp 6
+ 118+ A6E5 20 68                jr nz,Config_TryFailed
+ 119+ A6E7              .accepted:
+ 120+ A6E7 CD 0D A7             call Config_RootBothStreams
+ 121+ A6EA C3 30 A7             jp Config_OpenOnRoot
+ 122+ A6ED
+ 123+ A6ED              ; B — номер устройства интерфейса STREAM, раздел C в WC не используется.
+ 124+ A6ED              Config_TryDevice:
+ 125+ A6ED 78                   ld a,b
+ 126+ A6EE 32 74 A7             ld (ConfigTryDevice),a
+ 127+ A6F1 0E 00                ld c,0
+ 128+ A6F3 16 00                ld d,0
+ 129+ A6F5 CD 82 AA             call WC_STREAM
+ 130+ A6F8 20 55                jr nz,Config_TryFailed
+ 131+ A6FA 3A 74 A7             ld a,(ConfigTryDevice)
+ 132+ A6FD 47                   ld b,a
+ 133+ A6FE 0E 00                ld c,0
+ 134+ A700 16 01                ld d,1
+ 135+ A702 CD 82 AA             call WC_STREAM
+ 136+ A705 20 48                jr nz,Config_TryFailed
+ 137+ A707 CD 0D A7             call Config_RootBothStreams
+ 138+ A70A C3 30 A7             jp Config_OpenOnRoot
+ 139+ A70D
+ 140+ A70D              ; Установить корень отдельно в обоих рабочих потоках. STREAM #FE здесь
+ 141+ A70D              ; вызывать нельзя: он снова склонировал бы исходный каталог активной панели.
+ 142+ A70D              Config_RootBothStreams:
+ 143+ A70D 16 00                ld d,0
+ 144+ A70F 01 FF FF             ld bc,#FFFF
+ 145+ A712 CD 82 AA             call WC_STREAM
+ 146+ A715 16 FF                ld d,STREAM_ROOT
+ 147+ A717 CD 82 AA             call WC_STREAM
+ 148+ A71A 16 01                ld d,1
+ 149+ A71C 01 FF FF             ld bc,#FFFF
+ 150+ A71F CD 82 AA             call WC_STREAM
+ 151+ A722 16 FF                ld d,STREAM_ROOT
+ 152+ A724 CD 82 AA             call WC_STREAM
+ 153+ A727 16 00                ld d,0
+ 154+ A729 01 FF FF             ld bc,#FFFF
+ 155+ A72C CD 82 AA             call WC_STREAM
+ 156+ A72F C9                   ret
+ 157+ A730
+ 158+ A730              ; В текущем корне найти каталог zifi (флаг #10), войти в него и найти обычный
+ 159+ A730              ; файл zifi.ini (флаг #00). Успех WC_FENTRY обозначается NZ.
+ 160+ A730              Config_OpenOnRoot:
+ 161+ A730 3E 01                ld a,1
+ 162+ A732 32 71 A7             ld (ConfigHaveRoot),a
+ 163+ A735
+ 164+ A735 21 61 A7             ld hl,ConfigDirEntry
+ 165+ A738 CD 87 AA             call WC_FENTRY
+ 166+ A73B 28 12                jr z,Config_TryFailed
+ 167+ A73D 3E 01                ld a,1
+ 168+ A73F 32 72 A7             ld (ConfigDirSeen),a
+ 169+ A742 CD 91 AA             call WC_GDIR
+ 170+ A745 21 67 A7             ld hl,ConfigFileEntry
+ 171+ A748 CD 87 AA             call WC_FENTRY
+ 172+ A74B 28 02                jr z,Config_TryFailed
+ 173+ A74D B7                   or a
+ 174+ A74E C9                   ret
+ 175+ A74F
+ 176+ A74F              Config_TryFailed:
+ 177+ A74F 37                   scf
+ 178+ A750 C9                   ret
+ 179+ A751
+ 180+ A751              ; DE — ключ вместе с двоеточием. Поиск идёт только с начала непустого участка
+ 181+ A751              ; каждой строки, ASCII-регистр букв игнорируется. Разделителями строк считаются
+ 182+ A751              ; CR, LF и CRLF — старые ZiFi-файлы встречаются во всех трёх вариантах.
+ 183+ A751              ; Выход: CF=1 и HL указывает на значение после горизонтальных пробелов;
+ 184+ A751              ; CF=0 — ключ не найден.
+ 185+ A751              CopyZ:
+ 186+ A751 7E                   ld a,(hl)
+ 187+ A752 12                   ld (de),a
+ 188+ A753 23                   inc hl
+ 189+ A754 13                   inc de
+ 190+ A755 B7                   or a
+ 191+ A756 20 F9                jr nz,CopyZ
+ 192+ A758 C9                   ret
+ 193+ A759
+ 194+ A759              ; Копировать строку HL -> DE без нуля; DE остаётся на первом свободном байте.
+ 195+ A759              CopyZNoTerm:
+ 196+ A759 7E                   ld a,(hl)
+ 197+ A75A B7                   or a
+ 198+ A75B C8                   ret z
+ 199+ A75C 12                   ld (de),a
+ 200+ A75D 23                   inc hl
+ 201+ A75E 13                   inc de
+ 202+ A75F 18 F8                jr CopyZNoTerm
+ 203+ A761
+ 204+ A761              ; FAT-записи, имена INI-ключей и префиксы AT-команды подключения.
+ 205+ A761 10 7A 69 66  ConfigDirEntry:       db #10,"zifi",0
+ 205+ A765 69 00
+ 206+ A767 00 7A 69 66  ConfigFileEntry:      db #00,"zifi.ini",0
+ 206+ A76B 69 2E 69 6E
+ 206+ A76F 69 00
+ 207+ A771 00           ConfigHaveRoot:       db 0
+ 208+ A772 00           ConfigDirSeen:        db 0
+ 209+ A773 00           ConfigPanelDevice:    db 0
+ 210+ A774 00           ConfigTryDevice:      db 0
+ 211+ A775 00           ConfigError:          db 0
+ 212+ A776 00 00        IniLength:            dw 0
+ 213+ A778 15 00        FtpPort:              dw 21
+ 214+ A77A 00 00 00...  IniBuffer:            ds CONFIG_SECTOR_SIZE
+ 215+ A97A
+# file closed: C:\Users\�������������\Desktop\WC\ZiFi ESP-01S\WebDAV Server\..\..\ZiFi Micro Python\Firmware\src/config.asm
+  23  A97A                      INCLUDE "zifi_uart.asm"
+# file opened: C:\Users\�������������\Desktop\WC\ZiFi ESP-01S\WebDAV Server\..\..\ZiFi Micro Python\Firmware\src/zifi_uart.asm
+   1+ A97A              ; Обмен с UART ZiFi в TS-Config.
+   2+ A97A              ; Постоянный порт данных #BFEF выбран намеренно: здесь нельзя применять OUTI,
+   3+ A97A              ; потому что меняющийся старший байт адреса способен задеть другие устройства
+   4+ A97A              ; с неполной дешифрацией портов.
+   5+ A97A              ;
+   6+ A97A              ; ZiFi предоставляет не классический 16550 UART, а аппаратные очереди:
+   7+ A97A              ; ZIFI_RX_COUNT сообщает число принятых байтов, ZIFI_TX_FREE — свободное место
+   8+ A97A              ; очереди передачи, ZIFI_DR читает/пишет данные, ZIFI_CR управляет очередями и
+   9+ A97A              ; возвращает версию API. Сетевой модуль поверх этих примитивов обменивается
+  10+ A97A              ; двоичными пакетами протокола (proto.asm). Текстового обмена больше нет:
+  11+ A97A              ; разбор AT-строк на Z80 был источником зависаний и удалён вместе с ним.
+  12+ A97A
+  13+ A97A              ZIFI_CR        equ #C7EF                 ; управление очередями и версия API
+  14+ A97A              ZIFI_DR        equ #BFEF                 ; байт данных RX/TX
+  15+ A97A              ZIFI_RX_COUNT  equ #C0EF                 ; число доступных байтов приёма
+  16+ A97A              ZIFI_TX_FREE   equ #C1EF                 ; число свободных байтов передачи
+  17+ A97A
+  18+ A97A              ZIFI_LINE_SIZE equ 192
+  19+ A97A
+  20+ A97A              ; Обнаружить ZiFi, включить режим API 1 и очистить очередь приёма.
+  21+ A97A              ; Выход: CF=0 — устройство найдено, CF=1 — устройство отсутствует.
+  22+ A97A              ZiFi_Init:
+  23+ A97A 01 EF C7             ld bc,ZIFI_CR
+  24+ A97D 3E F1                ld a,#F1
+  25+ A97F ED 79                out (c),a
+  26+ A981 3E FF                ld a,#FF
+  27+ A983 ED 79                out (c),a
+  28+ A985 11 00 00             ld de,0
+  29+ A988              .wait_version:
+  30+ A988 ED 78                in a,(c)
+  31+ A98A FE FF                cp #FF
+  32+ A98C 20 0B                jr nz,.present
+  33+ A98E 1B                   dec de
+  34+ A98F 7A                   ld a,d
+  35+ A990 B3                   or e
+  36+ A991 20 F5                jr nz,.wait_version
+  37+ A993 AF                   xor a
+  38+ A994 32 59 AA             ld (ZifiPresent),a
+  39+ A997 37                   scf
+  40+ A998 C9                   ret
+  41+ A999              .present:
+  42+ A999 32 5A AA             ld (ZifiVersion),a
+  43+ A99C 3E 01                ld a,1
+  44+ A99E 32 59 AA             ld (ZifiPresent),a
+  45+ A9A1 CD A6 A9             call ZiFi_ClearRx
+  46+ A9A4 B7                   or a
+  47+ A9A5 C9                   ret
+  48+ A9A6
+  49+ A9A6              ; Команда 1 управляющего регистра атомарно очищает очередь ESP -> Z80.
+  50+ A9A6              ZiFi_ClearRx:
+  51+ A9A6 01 EF C7             ld bc,ZIFI_CR
+  52+ A9A9 3E 01                ld a,1
+  53+ A9AB ED 79                out (c),a
+  54+ A9AD C9                   ret
+  55+ A9AE
+  56+ A9AE              ; Команда 2 очищает очередь Z80 -> ESP. В штатном запуске не требуется, но
+  57+ A9AE              ; оставлена как безопасный примитив восстановления после оборванной команды.
+  58+ A9AE              ZiFi_ClearTx:
+  59+ A9AE 01 EF C7             ld bc,ZIFI_CR
+  60+ A9B1 3E 02                ld a,2
+  61+ A9B3 ED 79                out (c),a
+  62+ A9B5 C9                   ret
+  63+ A9B6
+  64+ A9B6              ; DE задаёт величину тайм-аута. Программный предел равен DE << 11 опросов.
+  65+ A9B6              ; Счётчик трёхбайтовый и не зависит от прерываний/частоты кадров WC: вызывающая
+  66+ A9B6              ; сторона уменьшает его только в циклах ожидания UART.
+  67+ A9B6              ZiFi_SetTimeout:
+  68+ A9B6 ED 53 5C AA          ld (ZiFiTimeout),de
+  69+ A9BA AF                   xor a
+  70+ A9BB 32 5E AA             ld (ZiFiTimeout+2),a
+  71+ A9BE 06 0B                ld b,11
+  72+ A9C0              .shift:
+  73+ A9C0 2A 5C AA             ld hl,(ZiFiTimeout)
+  74+ A9C3 29                   add hl,hl
+  75+ A9C4 22 5C AA             ld (ZiFiTimeout),hl
+  76+ A9C7 3A 5E AA             ld a,(ZiFiTimeout+2)
+  77+ A9CA 8F                   adc a,a
+  78+ A9CB 32 5E AA             ld (ZiFiTimeout+2),a
+  79+ A9CE 10 F0                djnz .shift
+  80+ A9D0 C9                   ret
+  81+ A9D1
+  82+ A9D1              ; Уменьшить программный счётчик на один опрос.
+  83+ A9D1              ; Выход: CF=1 — время осталось, CF=0 — тайм-аут истёк. HL сохраняется, чтобы
+  84+ A9D1              ; функцию можно было вставлять в циклы разбора без потери указателя буфера.
+  85+ A9D1              ZiFi_CheckTimeout:
+  86+ A9D1 E5                   push hl
+  87+ A9D2 2A 5C AA             ld hl,(ZiFiTimeout)
+  88+ A9D5 7C                   ld a,h
+  89+ A9D6 B5                   or l
+  90+ A9D7 20 0A                jr nz,.dec_low
+  91+ A9D9 3A 5E AA             ld a,(ZiFiTimeout+2)
+  92+ A9DC B7                   or a
+  93+ A9DD 28 0B                jr z,.expired
+  94+ A9DF 3D                   dec a
+  95+ A9E0 32 5E AA             ld (ZiFiTimeout+2),a
+  96+ A9E3              .dec_low:
+  97+ A9E3 2B                   dec hl
+  98+ A9E4 22 5C AA             ld (ZiFiTimeout),hl
+  99+ A9E7 E1                   pop hl
+ 100+ A9E8 37                   scf
+ 101+ A9E9 C9                   ret
+ 102+ A9EA              .expired:
+ 103+ A9EA E1                   pop hl
+ 104+ A9EB B7                   or a
+ 105+ A9EC C9                   ret
+ 106+ A9ED
+ 107+ A9ED              ; Неблокирующее чтение одного байта.
+ 108+ A9ED              ; Выход: CF=1 и A=байт либо CF=0, если очередь пуста. Такое соглашение позволяет
+ 109+ A9ED              ; отличить принятый нулевой байт TCP от отсутствия данных.
+ 110+ A9ED              ZiFi_GetChar:
+ 111+ A9ED 01 EF C0             ld bc,ZIFI_RX_COUNT
+ 112+ A9F0 ED 78                in a,(c)
+ 113+ A9F2 B7                   or a
+ 114+ A9F3 C8                   ret z
+ 115+ A9F4 01 EF BF             ld bc,ZIFI_DR
+ 116+ A9F7 ED 78                in a,(c)
+ 117+ A9F9 37                   scf
+ 118+ A9FA C9                   ret
+ 119+ A9FB
+ 120+ A9FB              ; HL — приёмник. Прочитать через INIR все байты, находящиеся сейчас в очереди.
+ 121+ A9FB              ; В TS-Config все старшие байты порта ниже #C0 выбирают очередь данных ZiFi,
+ 122+ A9FB              ; поэтому B одновременно служит безопасным счётчиком INIR.
+ 123+ A9FB              ; Выход: A — число байтов от 0 до #BF.
+ 124+ A9FB              ; Ограничение #BF принципиально: при B=#C0 старший байт следующего INIR уже
+ 125+ A9FB              ; совпал бы с портом счётчика, а при B=0 Z80 прочитал бы 256 байтов.
+ 126+ A9FB              ZiFi_ReadBurst:
+ 127+ A9FB C5                   push bc
+ 128+ A9FC 01 EF C0             ld bc,ZIFI_RX_COUNT
+ 129+ A9FF ED 78                in a,(c)
+ 130+ AA01 B7                   or a
+ 131+ AA02 28 14                jr z,.empty
+ 132+ AA04 FE C0                cp #C0
+ 133+ AA06 38 02                jr c,.count_ok
+ 134+ AA08 3E BF                ld a,#BF
+ 135+ AA0A              .count_ok:
+ 136+ AA0A 32 5B AA             ld (ZiFiBurstCount),a
+ 137+ AA0D 47                   ld b,a
+ 138+ AA0E 0E EF                ld c,#EF
+ 139+ AA10 ED B2                inir
+ 140+ AA12 3A 5B AA             ld a,(ZiFiBurstCount)
+ 141+ AA15 C1                   pop bc
+ 142+ AA16 B7                   or a
+ 143+ AA17 C9                   ret
+ 144+ AA18              .empty:
+ 145+ AA18 C1                   pop bc
+ 146+ AA19 AF                   xor a
+ 147+ AA1A C9                   ret
+ 148+ AA1B
+ 149+ AA1B              ; Блокирующая запись одного байта в очередь ESP.
+ 150+ AA1B              ; Вход: A — байт. Выход: CF=0 — отправлен, CF=1 — аппаратная очередь так и не
+ 151+ AA1B              ; освободилась. BC/DE сохраняются; исходный A извлекается только после ожидания.
+ 152+ AA1B              ZiFi_PutChar:
+ 153+ AA1B C5                   push bc
+ 154+ AA1C D5                   push de
+ 155+ AA1D F5                   push af
+ 156+ AA1E 11 00 00             ld de,0
+ 157+ AA21              .wait:
+ 158+ AA21 01 EF C1             ld bc,ZIFI_TX_FREE
+ 159+ AA24 ED 78                in a,(c)
+ 160+ AA26 B7                   or a
+ 161+ AA27 20 0A                jr nz,.space
+ 162+ AA29 1B                   dec de
+ 163+ AA2A 7A                   ld a,d
+ 164+ AA2B B3                   or e
+ 165+ AA2C 20 F3                jr nz,.wait
+ 166+ AA2E F1                   pop af
+ 167+ AA2F D1                   pop de
+ 168+ AA30 C1                   pop bc
+ 169+ AA31 37                   scf
+ 170+ AA32 C9                   ret
+ 171+ AA33              .space:
+ 172+ AA33 F1                   pop af
+ 173+ AA34 01 EF BF             ld bc,ZIFI_DR
+ 174+ AA37 ED 79                out (c),a
+ 175+ AA39 D1                   pop de
+ 176+ AA3A C1                   pop bc
+ 177+ AA3B B7                   or a
+ 178+ AA3C C9                   ret
+ 179+ AA3D
+ 180+ AA3D              ; Передать нуль-терминированную AT-строку без самого нулевого байта.
+ 181+ AA3D              ; Вход: HL — строка; выход: CF=1 при тайм-ауте любого символа.
+ 182+ AA3D              ZiFi_PutZ:
+ 183+ AA3D 7E                   ld a,(hl)
+ 184+ AA3E B7                   or a
+ 185+ AA3F C8                   ret z
+ 186+ AA40 E5                   push hl
+ 187+ AA41 CD 1B AA             call ZiFi_PutChar
+ 188+ AA44 E1                   pop hl
+ 189+ AA45 D8                   ret c
+ 190+ AA46 23                   inc hl
+ 191+ AA47 18 F4                jr ZiFi_PutZ
+ 192+ AA49
+ 193+ AA49              ; Передать ровно BC байтов, включая возможные нули и CR/LF. Используется после
+ 194+ AA49              ; приглашения CIPSEND для двоичного TCP payload. Выход: CF=1 при тайм-ауте.
+ 195+ AA49              ZiFi_PutBlock:
+ 196+ AA49 78                   ld a,b
+ 197+ AA4A B1                   or c
+ 198+ AA4B C8                   ret z
+ 199+ AA4C              .loop:
+ 200+ AA4C 7E                   ld a,(hl)
+ 201+ AA4D CD 1B AA             call ZiFi_PutChar
+ 202+ AA50 D8                   ret c
+ 203+ AA51 23                   inc hl
+ 204+ AA52 0B                   dec bc
+ 205+ AA53 78                   ld a,b
+ 206+ AA54 B1                   or c
+ 207+ AA55 20 F5                jr nz,.loop
+ 208+ AA57 B7                   or a
+ 209+ AA58 C9                   ret
+ 210+ AA59
+ 211+ AA59              ; Прочитать одну строку AT до CR/LF. LF отбрасывается, CR сохраняется.
+ 212+ AA59              ; Вызывающая сторона должна заранее запустить ZiFiTimeout. При тайм-ауте
+ 213+ AA59              ; возвращается неполная строка.
+ 214+ AA59              ; Буфер всегда завершается нулём. Сохранённый CR не мешает проверке префиксов
+ 215+ AA59              ; OK/ERROR и позволяет не объединять соседние ответы AT.
+ 216+ AA59 00           ZifiPresent:    db 0                    ; 1 после успешного чтения версии API
+ 217+ AA5A 00           ZifiVersion:    db 0                    ; значение, возвращённое ZIFI_CR
+ 218+ AA5B 00           ZiFiBurstCount: db 0
+ 219+ AA5C 00 00 00     ZiFiTimeout:    ds 3                    ; 24-битный программный счётчик ожидания
+ 220+ AA5F
+# file closed: C:\Users\�������������\Desktop\WC\ZiFi ESP-01S\WebDAV Server\..\..\ZiFi Micro Python\Firmware\src/zifi_uart.asm
+  24  AA5F
+  25  AA5F              ; Переходники API Wild Commander. Номер функции передаётся в A и выполняется
+  26  AA5F              ; общим входом WC_API. Для функций, где вызывающий код уже использует A как
+  27  AA5F              ; параметр, значение временно переносится в альтернативный AF через EX AF,AF'.
+  28  AA5F              WC_PRWOW:
+  29  AA5F 3E 01                ld a,FN_PRWOW
+  30  AA61 C3 06 60             jp WC_API
+  31  AA64              WC_RRESB:
+  32  AA64 3E 02                ld a,FN_RRESB
+  33  AA66 C3 06 60             jp WC_API
+  34  AA69              WC_TXTPR:
+  35  AA69 3E 0B                ld a,FN_TXTPR
+  36  AA6B C3 06 60             jp WC_API
+  37  AA6E              WC_GEDPL:
+  38  AA6E 3E 0F                ld a,FN_GEDPL
+  39  AA70 C3 06 60             jp WC_API
+  40  AA73              WC_ESC:
+  41  AA73 3E 17                ld a,FN_ESC
+  42  AA75 C3 06 60             jp WC_API
+  43  AA78              WC_LOAD512:
+  44  AA78 3E 30                ld a,FN_LOAD512
+  45  AA7A C3 06 60             jp WC_API
+  46  AA7D              WC_SAVE512:
+  47  AA7D 3E 31                ld a,FN_SAVE512
+  48  AA7F C3 06 60             jp WC_API
+  49  AA82              WC_STREAM:
+  50  AA82 3E 39                ld a,FN_STREAM
+  51  AA84 C3 06 60             jp WC_API
+  52  AA87              WC_FENTRY:
+  53  AA87 3E 3B                ld a,FN_FENTRY
+  54  AA89 C3 06 60             jp WC_API
+  55  AA8C              WC_GFILE:
+  56  AA8C 3E 3E                ld a,FN_GFILE
+  57  AA8E C3 06 60             jp WC_API
+  58  AA91              WC_GDIR:
+  59  AA91 3E 3F                ld a,FN_GDIR
+  60  AA93 C3 06 60             jp WC_API
+  61  AA96              WC_MKFILE:
+  62  AA96 3E 48                ld a,FN_MKFILE
+  63  AA98 C3 06 60             jp WC_API
+  64  AA9B              WC_MKDIR:
+  65  AA9B 3E 49                ld a,FN_MKDIR
+  66  AA9D C3 06 60             jp WC_API
+  67  AAA0              WC_RENAME:
+  68  AAA0 3E 4A                ld a,FN_RENAME
+  69  AAA2 C3 06 60             jp WC_API
+  70  AAA5              WC_DELETE:
+  71  AAA5 3E 4B                ld a,FN_DELETE
+  72  AAA7 C3 06 60             jp WC_API
+  73  AAAA              WC_APPEND:
+  74  AAAA 3E 4C                ld a,FN_APPEND
+  75  AAAC C3 06 60             jp WC_API
+  76  AAAF              WC_ADIR:
+  77  AAAF 08                   ex af,af'
+  78  AAB0 3E 38                ld a,FN_ADIR
+  79  AAB2 C3 06 60             jp WC_API
+  80  AAB5              WC_FINDNEXT:
+  81  AAB5 08                   ex af,af'
+  82  AAB6 3E 3A                ld a,FN_FINDNEXT
+  83  AAB8 C3 06 60             jp WC_API
+  84  AABB              WC_MNGC_PL:
+  85  AABB 08                   ex af,af'
+  86  AABC 3E 00                ld a,FN_MNGC_PL
+  87  AABE C3 06 60             jp WC_API
+  88  AAC1              WC_MNG8_PL:
+  89  AAC1 08                   ex af,af'
+  90  AAC2 3E 4F                ld a,FN_MNG8_PL
+  91  AAC4 C3 06 60             jp WC_API
+  92  AAC7              WC_INT_PL:
+  93  AAC7 08                   ex af,af'
+  94  AAC8 3E 56                ld a,FN_INT_PL
+  95  AACA C3 06 60             jp WC_API
+  96  AACD
+  97  AACD              mainEnd:
+  98  AACD                      ; Код и постоянные данные обязаны поместиться в окно #8000..#BFFF.
+  99  AACD                      ASSERT mainEnd <= #C000, "plugin code exceeds the #8000 page"
+ 100  AACD                      ENT
+ 101  2CCD              endCode:
+ 102  2CCD                      SAVEBIN "../build/ZIFIWDAV.WMF",startCode,endCode-startCode
+ 103  2CCD
+# file closed: main.asm

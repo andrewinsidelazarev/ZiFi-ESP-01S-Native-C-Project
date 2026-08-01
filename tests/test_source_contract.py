@@ -61,6 +61,25 @@ class SourceContractTests(unittest.TestCase):
         for command in ("PASV", "EPSV", "PORT", "EPRT", "LIST", "NLST", "RETR", "STOR"):
             self.assertIn(f'"{command}"', ftp)
 
+    def test_webdav_drains_non_put_request_body_before_dispatch(self):
+        webdav = (PROJECT / "src" / "webdav_server.cpp").read_text(encoding="utf-8")
+        begin = webdav.index("void WebDavServer::processRequest")
+        end = webdav.index("\n}\n", begin)
+        handler = webdav[begin:end]
+
+        self.assertIn("parseContentLength(headers", handler)
+        self.assertIn("discardRequestBody(contentLength)", handler)
+        self.assertIn('const bool isPut = equalsNoCase(method, "PUT")', handler)
+        self.assertIn("if (!isPut && hasContentLength", handler)
+        self.assertLess(
+            handler.index("discardRequestBody(contentLength)"),
+            handler.index("handlePropfind(path"),
+        )
+
+        drain = webdav[webdav.index("bool WebDavServer::discardRequestBody"):begin]
+        self.assertIn("client_.read(ioBuffer_", drain)
+        self.assertIn("remaining -=", drain)
+
     def test_diagnostics_is_lazy_one_shot_and_reuses_uart_buffer(self):
         header = (PROJECT / "include" / "zifi" / "diagnostics.hpp").read_text(encoding="utf-8")
         diagnostics = (PROJECT / "src" / "diagnostics.cpp").read_text(encoding="utf-8")
