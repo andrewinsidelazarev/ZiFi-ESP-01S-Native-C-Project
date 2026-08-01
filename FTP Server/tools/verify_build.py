@@ -9,11 +9,12 @@ from pathlib import Path
 
 КОРЕНЬ = Path(__file__).resolve().parents[1]
 ПУТЬ_WMF = КОРЕНЬ / "build" / "ZIFIFTP.WMF"
-# Апдейтер общий для проектов ZiFi и собирается в Firmware.
-ОБЩЕЕ = КОРЕНЬ.parent / "Firmware"
-ПУТЬ_UPDATE = ОБЩЕЕ / "build" / "update.sna"
+# Общие Z80/MicroPython-исходники берём из соседнего эталонного проекта, а
+# проверяем именно update.sna, который публикуется в текущем native-проекте.
+ОБЩЕЕ = КОРЕНЬ.parent.parent / "ZiFi Micro Python" / "Firmware"
+ПУТЬ_UPDATE = КОРЕНЬ.parent / "firmware" / "update.sna"
 КАТАЛОГ_ИСХОДНИКОВ = КОРЕНЬ / "src"
-# proto.asm и zifi_uart.asm общие для проектов ZiFi и лежат в Firmware.
+# proto.asm и zifi_uart.asm общие для проектов ZiFi и лежат в эталоне.
 # Ищем файл сначала у себя, затем в общей части.
 ОБЩИЕ_ИСХОДНИКИ = ОБЩЕЕ / "src"
 
@@ -133,9 +134,10 @@ def проверить_fat_api() -> None:
                                ("#53", "Vfs_Close"), ("#54", "Vfs_Delete"),
                                ("#55", "Vfs_Mkdir"), ("#56", "Vfs_Block")):
         проверить(f"jp z,{метка}" in vfs, f"Нет обработчика файлового запроса {код_команды}")
-    link = (ОБЩЕЕ / "python_scripts" / "link.py").read_text(encoding="utf-8")
+    # Файловый клиент вынесен из link.py в zvfs.py ради меньшего пика heap.
+    zvfs = (ОБЩЕЕ / "python_scripts" / "zvfs.py").read_text(encoding="utf-8")
     проверить(
-        "CMD_VFS_MKDIR = 0x55" in link and "VFS_MKDIR       equ #55" in vfs,
+        "CMD_VFS_MKDIR = 0x55" in zvfs and "VFS_MKDIR       equ #55" in vfs,
         "Код VFS_MKDIR не совпадает между ESP и Z80",
     )
 

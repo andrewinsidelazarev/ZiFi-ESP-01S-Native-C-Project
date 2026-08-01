@@ -363,7 +363,7 @@ void Application::handleSysInfo() {
   const int length = snprintf(
       reinterpret_cast<char*>(response_), sizeof(response_),
       "RAM:%uB Flash:%uB Sketch:%uB OTA:%uB CFG:%08lX "
-      "RST:%u FW:Native C++ %s",
+      "RST:%u FW:%s",
       ESP.getFreeHeap(), ESP.getFlashChipRealSize(), ESP.getSketchSize(),
       ESP.getFreeSketchSpace(),
       static_cast<unsigned long>(configStore_.checksum()),

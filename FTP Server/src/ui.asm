@@ -23,6 +23,7 @@ Ui_Open:
         call Ui_SetLast
         ld hl,UiFirmwareUnknown
         call Ui_SetFirmware
+        call Ui_BuildPort
         ret
 
 ; Перерисовать содержимое окна с позиции (1,1) относительно его клиентской части.
@@ -86,7 +87,8 @@ Ui_CopyField:
         dec b
         jr .copy
 
-; Перевести FtpPort в десятичный текст фиксированного поля без ведущих нулей.
+; Перевести порт из тела FTP_START в десятичный текст без ведущих нулей.
+; Поле использует тот же LinkFtpPort, который реально отправляется ESP.
 Ui_BuildPort:
         ld de,UiPortField
         ld b,UI_FIELD_PORT
@@ -96,10 +98,10 @@ Ui_BuildPort:
         inc de
         djnz .clear
         ld de,UiPortField
-        ld hl,(FtpPort)
+        ld hl,(LinkFtpPort)
         jp U16_ToDec
 
-; Собрать отображаемый адрес ftp://<IP>:<порт>. Поле предварительно очищается
+; Собрать отображаемый IPv4 без схемы и порта. Поле предварительно очищается
 ; пробелами, чтобы короткий новый адрес не оставил хвост старого.
 ;
 ; ВАЖНО: LocalIp — это ЧЕТЫРЕ ДВОИЧНЫХ БАЙТА от ESP, а не строка. Прежний код
@@ -107,7 +109,7 @@ Ui_BuildPort:
 ; за пределы четырёх байт, гнал мусор в поле, переполнял его и затирал чужую
 ; память (мусор на экране и следы после выхода из плагина). Теперь каждый октет
 ; переводится в десятичный текст явно.
-Ui_BuildAddress:
+Ui_BuildIp:
         ld de,UiIpField
         ld b,UI_FIELD_IP
         ld a,' '
@@ -116,8 +118,6 @@ Ui_BuildAddress:
         inc de
         djnz .clear
         ld de,UiIpField
-        ld hl,UiFtpPrefix
-        call CopyZNoTerm
         ld hl,LocalIp
         ld b,4                         ; четыре октета через точку
 .octet:
@@ -130,17 +130,11 @@ Ui_BuildAddress:
         pop bc
         inc hl
         dec b
-        jr z,.port
+        ret z
         ld a,'.'
         ld (de),a
         inc de
         jr .octet
-.port:
-        ld a,':'
-        ld (de),a
-        inc de
-        ld hl,(FtpPort)
-        jp U16_ToDec
 
 ; Дескриптор окна формата Wild Commander. Текст не привязан к дескриптору:
 ; содержимое печатается отдельно через TXTPR, а RRESB восстанавливает фон.
@@ -166,7 +160,7 @@ UiText:
 UiStatusField:
         ds UI_FIELD_STATUS,' '
         db #0D
-        db "Address: "
+        db "IP     : "
 UiIpField:
         ds UI_FIELD_IP,' '
         db #0D
@@ -191,7 +185,6 @@ UiLastField:
         db #0D,#0D
         db #0E,"ESC - stop server and return to WC",0
 
-UiFtpPrefix:       db "ftp://",0
 UiStageConfig:     db "Reading /zifi/zifi.ini",0
 UiStageZifi:       db "Detecting ZiFi",0
 UiStageWifiSync:   db "Waiting for ESP (READY)",0

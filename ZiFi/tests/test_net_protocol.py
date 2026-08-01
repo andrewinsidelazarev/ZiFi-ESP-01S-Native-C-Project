@@ -11,9 +11,9 @@ from pathlib import Path
 
 КОРЕНЬ = Path(__file__).resolve().parents[1]
 
-# Часть исходников общая для проектов ZiFi и лежит уровнем выше, в Firmware:
-# proto.asm, zifi_uart.asm, link.py и прочая база прошивки.
-ОБЩЕЕ = КОРЕНЬ.parent / "Firmware"
+# Часть исходников общая для проектов ZiFi и лежит в соседнем локальном
+# проекте ZiFi Micro Python.
+ОБЩЕЕ = КОРЕНЬ.parent.parent / "ZiFi Micro Python" / "Firmware"
 СКРИПТЫ = ОБЩЕЕ / "python_scripts"
 НЕТ = object()
 

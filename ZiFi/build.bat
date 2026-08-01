@@ -20,8 +20,13 @@ if not defined SJASM (
 )
 
 rem Assemble from the project root so incbin/include paths stay unchanged.
-rem Shared protocol sources are found through Firmware\src.
-"%SJASM%" --nologo --inc="%~dp0..\Firmware\src" zifi.asm
+rem Shared Z80 sources live in the adjacent ZiFi Micro Python checkout.
+set "COMMON_FIRMWARE=%~dp0..\..\ZiFi Micro Python\Firmware"
+if not exist "%COMMON_FIRMWARE%\src\proto.asm" (
+  echo Error: shared sources were not found: %COMMON_FIRMWARE%\src
+  exit /b 1
+)
+"%SJASM%" --nologo --inc="%COMMON_FIRMWARE%\src" zifi.asm
 if errorlevel 1 exit /b 1
 
 rem spgbld starts mhmt.exe by name, so add _spg to PATH explicitly.
@@ -31,10 +36,5 @@ cd /d "%~dp0_spg"
 "%~dp0_spg\spgbld.exe" -b spgbld.ini ..\build\zifi.spg
 if errorlevel 1 exit /b 1
 
-rem Прошивку ESP здесь не собираем. Она общая для всех программ проекта, её
-rem скрипты лежат только в Firmware\python_scripts, а установщик собирается
-rem один — в Firmware\build\esp_tool.py. Копия в каталоге программы означала бы
-rem две прошивки на выбор, а их не бывает.
-
 echo Built: %~dp0build\zifi.spg
-echo Прошивка ESP: Firmware\build\esp_tool.py
+echo Firmware: ..\firmware\firmware.bin

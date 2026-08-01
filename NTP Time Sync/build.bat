@@ -21,10 +21,14 @@ if not defined SJASM (
   exit /b 1
 )
 
-rem proto.asm и zifi_uart.asm общие для плагина и апдейтера, поэтому лежат в
-rem Firmware\src и подключаются через --inc. Строки INCLUDE в исходниках при
-rem этом не меняются: sjasmplus сначала ищет рядом, затем в указанных путях.
-"%SJASM%" --inc="%~dp0..\Firmware\src" --sym=..\build\NTPTIME.sym --lst=..\build\NTPTIME.lst main.asm
+rem Общие исходники лежат в соседнем локальном проекте ZiFi Micro Python.
+set "COMMON_FIRMWARE=%~dp0..\..\ZiFi Micro Python\Firmware"
+if not exist "%COMMON_FIRMWARE%\src\proto.asm" (
+  echo Error: shared sources were not found: %COMMON_FIRMWARE%\src
+  exit /b 1
+)
+rem Строки INCLUDE не меняются: sjasmplus сначала ищет рядом, затем в --inc.
+"%SJASM%" --inc="%COMMON_FIRMWARE%\src" --sym=..\build\NTPTIME.sym --lst=..\build\NTPTIME.lst main.asm
 if errorlevel 1 exit /b 1
 
 echo Built: %~dp0build\NTPTIME.WMF

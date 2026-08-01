@@ -32,7 +32,7 @@ PLUGIN:
 
         ld hl,UiStageListening
         call Ui_SetStatus
-        call Ui_BuildAddress
+        call Ui_BuildIp
         call Ui_Draw
 
 .server_loop:
@@ -200,7 +200,7 @@ Link_Start:
 
         ; IP выводим СРАЗУ: если дальше сорвётся FTP, пользователь всё равно
         ; увидит, что сеть поднялась и адрес получен.
-        call Ui_BuildAddress
+        call Ui_BuildIp
         ld hl,UiStageFtp
         call Ui_SetStatus
         call Ui_Draw
@@ -260,8 +260,10 @@ Link_BuildFail:
         ld hl,LinkFailBuf
         ret
 
-; Найти в ответе SYS_INFO маркер "FW:" и вернуть HL на текст версии за ним
-; (например "MicroPython v1.28.0"). Если маркера нет — HL на строку-заглушку.
+; Найти в ответе SYS_INFO маркер "FW:" и вернуть HL на текст версии за ним.
+; Старая Native-сборка присылала "Native C++ native-..."; её служебный префикс
+; пропускаем, чтобы и без обновления ESP в поле остался один build identifier.
+; Если маркера нет — HL на строку-заглушку.
 ; Разрушает A/DE.
 Link_FindVersion:
         ld hl,ProtoBuf
@@ -280,6 +282,22 @@ Link_FindVersion:
         cp ':'
         jr nz,.scan
         inc hl                 ; HL на первом символе версии
+        push hl
+        ld de,LinkNativePrefix
+.native_prefix:
+        ld a,(de)
+        or a
+        jr z,.native_match
+        cp (hl)
+        jr nz,.native_miss
+        inc de
+        inc hl
+        jr .native_prefix
+.native_match:
+        pop de                 ; отбросить сохранённый адрес до префикса
+        ret
+.native_miss:
+        pop hl                 ; другой формат FW: вернуть без изменений
         ret
 .next:
         inc hl
@@ -401,6 +419,7 @@ LinkFtpPort:    dw 21
 LinkFtpStartLen equ $-LinkFtpStart
 LinkIniMsg:     db "ini=",0
 LinkNoReply:    db "no ESP reply",0
+LinkNativePrefix: db "Native C++ ",0
 LinkFailBuf:    ds 80
 VfsCount:       dw 0                     ; сколько файловых запросов обслужено
 VfsCountMsg:    db "VFS requests: ",0

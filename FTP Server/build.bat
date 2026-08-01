@@ -19,14 +19,14 @@ if not defined SJASM (
   exit /b 1
 )
 
-rem Shared proto.asm and zifi_uart.asm are found through Firmware\src.
-"%SJASM%" --inc="%~dp0..\Firmware\src" --sym=..\build\ZIFIFTP.sym --lst=..\build\ZIFIFTP.lst main.asm
+rem Shared Z80 sources live in the adjacent ZiFi Micro Python checkout.
+set "COMMON_FIRMWARE=%~dp0..\..\ZiFi Micro Python\Firmware"
+if not exist "%COMMON_FIRMWARE%\src\proto.asm" (
+  echo Error: shared sources were not found: %COMMON_FIRMWARE%\src
+  exit /b 1
+)
+"%SJASM%" --inc="%COMMON_FIRMWARE%\src" --sym=..\build\ZIFIFTP.sym --lst=..\build\ZIFIFTP.lst main.asm
 if errorlevel 1 exit /b 1
 
-rem Прошивку ESP здесь не собираем. Она общая для всех программ проекта, её
-rem скрипты лежат только в Firmware\python_scripts, а установщик собирается
-rem один — в Firmware\build\esp_tool.py. Копия в каталоге программы означала бы
-rem две прошивки на выбор, а их не бывает.
-
 echo Built: %~dp0build\ZIFIFTP.WMF
-echo Прошивка ESP и update.sna: Firmware\build\
+echo Firmware and update.sna: ..\firmware\

@@ -75,6 +75,53 @@ class SourceContractTests(unittest.TestCase):
         self.assertIn('emitDiagnostic("vfs"', (PROJECT / "src" / "vfs_client.cpp").read_text(encoding="utf-8"))
         self.assertIn("diagnostics_.poll(response_, sizeof(response_)", main)
 
+    def test_sys_info_contains_one_native_build_identifier(self):
+        source = (PROJECT / "src" / "main.cpp").read_text(encoding="utf-8")
+        begin = source.index("void Application::handleSysInfo()")
+        end = source.index("\n}\n", begin)
+        handler = source[begin:end]
+        self.assertIn('"RST:%u FW:%s"', handler)
+        self.assertNotIn("FW:Native C++", handler)
+
+    def test_ftp_ui_keeps_ip_and_port_in_separate_fields(self):
+        ui = (PROJECT / "FTP Server" / "src" / "ui.asm").read_text(encoding="utf-8")
+        server = (PROJECT / "FTP Server" / "src" / "ftp_server.asm").read_text(encoding="utf-8")
+
+        ip_builder = ui.split("Ui_BuildIp:", 1)[1].split("FtpWindow:", 1)[0]
+        port_builder = ui.split("Ui_BuildPort:", 1)[1].split("Ui_BuildIp:", 1)[0]
+        open_handler = ui.split("Ui_Open:", 1)[1].split("Ui_Draw:", 1)[0]
+
+        self.assertIn('db "IP     : "', ui)
+        self.assertIn('db "Port   : "', ui)
+        self.assertNotIn("UiFtpPrefix", ui)
+        self.assertNotIn("LinkFtpPort", ip_builder)
+        self.assertIn("ld hl,(LinkFtpPort)", port_builder)
+        self.assertIn("call Ui_BuildPort", open_handler)
+        self.assertIn("call Ui_BuildIp", server)
+        self.assertIn("ld de,LinkNativePrefix", server)
+        self.assertIn('LinkNativePrefix: db "Native C++ ",0', server)
+
+    def test_reorganized_firmware_paths_are_current(self):
+        readme = (PROJECT / "README.md").read_text(encoding="utf-8")
+        firmware_readme = (PROJECT / "firmware" / "README_RU.md").read_text(encoding="utf-8")
+        updater = (PROJECT / "src" / "update.asm").read_text(encoding="utf-8")
+        platformio = (PROJECT / "platformio.ini").read_text(encoding="utf-8")
+
+        self.assertNotIn("host_flash", readme)
+        self.assertNotIn("host_flash", firmware_readme)
+        self.assertIn("firmware\\firmware.bin", readme)
+        self.assertIn('SAVESNA "../firmware/update.sna",Start', updater)
+        self.assertIn("-<update.asm>", platformio)
+
+        for script in (
+            PROJECT / "FTP Server" / "build.bat",
+            PROJECT / "NTP Time Sync" / "build.bat",
+            PROJECT / "ZiFi" / "build.bat",
+        ):
+            text = script.read_text(encoding="utf-8")
+            self.assertIn("ZiFi Micro Python\\Firmware", text)
+            self.assertNotIn(r"%~dp0..\Firmware\src", text)
+
 
 if __name__ == "__main__":
     unittest.main()

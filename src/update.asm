@@ -299,4 +299,4 @@ MsgEndLine:     db 13,0
         INCLUDE "proto.asm"
 
         ASSERT $ < #FF00,"update.sna payload overlaps stack"
-        SAVESNA "../update.sna",Start
+        SAVESNA "../firmware/update.sna",Start

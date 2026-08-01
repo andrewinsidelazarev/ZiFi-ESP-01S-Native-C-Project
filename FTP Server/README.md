@@ -22,7 +22,7 @@ SD-контроллеру напрямую.
 
 ## 📡 Описание протокола ZX ↔ ESP
 
-**[API.md](API.md) — полное описание двоичного API между Z80 и ESP8266.**
+**[Описание протокола](../docs/PROTOCOL.md) — двоичный API между Z80 и ESP8266.**
 
 Это самостоятельная часть проекта: протокол не завязан на FTP и годится для
 любой задачи, где Спектруму нужен сетевой сопроцессор. В документе — формат
@@ -40,7 +40,7 @@ SD-контроллеру напрямую.
 - подключение ZiFi к Wi-Fi и ожидание DHCP-адреса;
 - показ версии MicroPython и метки установленной сборки ESP;
 - бинарный протокол Z80 ↔ ESP вместо текстовых AT-команд;
-- показ состояния сервера и адреса вида `ftp://192.168.x.x:21`;
+- показ состояния сервера, IP-адреса и управляющего FTP-порта в отдельных полях;
 - доступ на чтение и запись ко всему выбранному тому SD-карты;
 - просмотр каталогов и скачивание файлов через `LIST`, `NLST` и `RETR`;
 - загрузка файлов на SD через `STOR`;
@@ -72,8 +72,8 @@ SD-контроллеру напрямую.
 4. Создайте каталог `/zifi` в корне SD-карты.
 5. Создайте файл `/zifi/zifi.ini` и укажите в нём имя Wi-Fi-сети и пароль.
 6. Запустите Wild Commander, нажмите `F10` и выберите `ZiFi FTP Server`.
-7. Дождитесь состояния `Listening` и запишите показанный IP-адрес.
-8. Подключитесь к этому адресу FTP-клиентом с обычным пассивным режимом.
+7. Дождитесь состояния `Listening` и запишите показанные IP-адрес и порт.
+8. Подключитесь к этому IP-адресу и порту FTP-клиентом с обычным пассивным режимом.
 
 Плагин показывает данные `SYS_INFO`, полученные от MicroPython. Отдельный
 `update.sna` переводит ESP в сетевой режим обновления; файлы устанавливает
@@ -328,12 +328,14 @@ build\ZIFIFTP.WMF      плагин Wild Commander
 build\*.lst, build\*.sym   листинги и карты символов
 ```
 
-Прошивка ESP общая для всех программ проекта, поэтому её артефакты лежат не
-здесь, а в одном месте:
+Общие ASM-исходники протокола берутся из соседнего локального дерева
+`..\..\ZiFi Micro Python\Firmware\src`. Готовые native-артефакты лежат в
+корне текущего проекта:
 
 ```text
-..\Firmware\build\esp_tool.py   установщик прошивки ESP, копируется на любой ПК
-..\Firmware\build\update.sna    снимок для перевода ESP в режим обновления
+..\tools\esp_tool.py            штатное обновление ESP по Wi-Fi
+..\firmware\firmware.bin        готовый native-образ ESP
+..\firmware\update.sna          снимок для перевода ESP в режим обновления
 ```
 
 Полная проверка со сборкой, модельными тестами протокола и статической проверкой WMF:
@@ -359,14 +361,19 @@ test.bat
 
 - `src/main.asm` — заголовок WMF и точка сборки;
 - `src/ftp_server.asm` — жизненный цикл окна и сервера;
-- `src/zifi_uart.asm` — порты ZiFi и физический обмен с FIFO;
-- `src/proto.asm` — двоичные пакеты Z80 ↔ ESP;
+- `..\..\ZiFi Micro Python\Firmware\src\zifi_uart.asm` — порты ZiFi и
+  физический обмен с FIFO;
+- `..\..\ZiFi Micro Python\Firmware\src\proto.asm` — двоичные пакеты
+  Z80 ↔ ESP;
 - `src/vfs.asm` — VFS, LZ4/RAW decoder, CRC и 16-КиБ staging для API WC;
 - `src/fs.asm` — потоки, пути и кодировка имён;
-- `src/config.asm` — чтение `/zifi/zifi.ini` через FAT-драйвер;
+- `..\..\ZiFi Micro Python\Firmware\src\config.asm` — чтение
+  `/zifi/zifi.ini` через FAT-драйвер;
 - `src/ui.asm` — пользовательский интерфейс плагина;
-- `python_scripts/ftp_server.py` — FTP control/data sockets;
-- `python_scripts/ftp_handlers.py` — `LIST`/`RETR`/`STOR` и TCP-кольцо;
+- `..\..\ZiFi Micro Python\Firmware\python_scripts\ftp_server.py` — FTP
+  control/data sockets эталонной MicroPython-реализации;
+- `..\..\ZiFi Micro Python\Firmware\python_scripts\ftp_handlers.py` —
+  `LIST`/`RETR`/`STOR` и TCP-кольцо эталонной реализации;
 - `tools/verify_build.py` — статическая проверка исходников и WMF;
 - `tests/test_protocol.py` — модельные тесты протокола;
 - `build.bat` — сборка;
@@ -377,4 +384,4 @@ test.bat
 
 ## Лицензия
 
-Проект распространяется по лицензии [MIT](LICENSE).
+Проект распространяется по лицензии [MIT](../LICENSE).

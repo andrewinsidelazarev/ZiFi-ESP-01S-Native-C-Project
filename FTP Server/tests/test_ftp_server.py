@@ -13,8 +13,8 @@ from pathlib import Path
 
 
 КОРЕНЬ = Path(__file__).resolve().parents[1]
-# Вся прошивка ESP едина и живёт только в Firmware/python_scripts.
-СКРИПТЫ = КОРЕНЬ.parent / "Firmware" / "python_scripts"
+# MicroPython-эталон хранится в соседнем локальном проекте.
+СКРИПТЫ = КОРЕНЬ.parent.parent / "ZiFi Micro Python" / "Firmware" / "python_scripts"
 
 
 class ЗаглушкаСокета:
@@ -274,8 +274,17 @@ def _подставить_заглушки() -> None:
 
 
 _подставить_заглушки()
+_ftp_network_stub = sys.modules["network"]
 sys.path.insert(0, str(СКРИПТЫ))
 import ftp_server  # noqa: E402  (импорт возможен только после заглушек)
+# Текущая малопамятная прошивка связывает чистые парсеры и обработчики лениво.
+# В host-тесте загружаем их явно: железа здесь нет, а тесты ниже вызывают
+# parse_port/parse_eprt/normalize до создания первого FTPServer.
+import ftp_handlers as _test_ftp_handlers  # noqa: E402
+ftp_server._load_parts()
+# На ESP модуль удаляется из sys.modules ради heap, но тесты должны подменять
+# глобалы именно того экземпляра, чьи функции уже связаны с ftp_server.
+sys.modules["ftp_handlers"] = _test_ftp_handlers
 
 
 class ТестыРазбораАдреса(unittest.TestCase):
@@ -302,6 +311,10 @@ class ТестыРазбораАдреса(unittest.TestCase):
 class ТестыКомандFtp(unittest.TestCase):
     def setUp(self) -> None:
         self.vfs = ЗаглушкаVfs()
+        self._старый_network = sys.modules.get("network")
+        # test_wifi_ini подменяет network при discovery всего каталога, а PASV
+        # импортирует network динамически. Возвращаем заглушку именно FTP-теста.
+        sys.modules["network"] = _ftp_network_stub
         # Заглушка подставляется в ОБА модуля и под ОБА имени. Обработчики
         # файлов живут в ftp_handlers (list_/retr/stor/dele), каркас FTPServer и
         # _command — в ftp_server; пропустишь один — и stor повиснет на
@@ -329,6 +342,10 @@ class ТестыКомандFtp(unittest.TestCase):
         import ftp_handlers
         ftp_handlers.link = self._старый_link_handlers
         ftp_handlers.zvfs = self._старый_vfs_handlers
+        if self._старый_network is None:
+            sys.modules.pop("network", None)
+        else:
+            sys.modules["network"] = self._старый_network
 
     def подать(self, строка: str) -> str:
         self.клиент.отправлено.clear()

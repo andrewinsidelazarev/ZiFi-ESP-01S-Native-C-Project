@@ -3359,7 +3359,8 @@ text_down_copy	db #1a,0	;low #c000+window_height*2*256
 		include "tsconfig.asm"
 
 ; Обмен с ESP: очереди UART ZiFi и двоичный протокол. Оба файла общие для всех
-; проектов и лежат в Firmware\src — сборка находит их по пути из --inc.
+; проектов и лежат в соседнем ZiFi Micro Python\Firmware\src — сборка находит
+; их по пути из --inc.
 		include "zifi_uart.asm"
 		include "proto.asm"
 ; Сетевые операции ZiFi поверх этого протокола.

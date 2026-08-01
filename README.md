@@ -53,11 +53,11 @@ powershell -ExecutionPolicy Bypass -File tests\run_tests.ps1
 
 Первая установка нативной прошивки требует UART-программатора и официального
 [Espressif esptool](https://docs.espressif.com/projects/esptool/en/latest/esp8266/installation.html).
-В переносимой папке `host_flash` уже лежат проверенный `firmware.bin`, его
+В переносимой папке `firmware` уже лежат проверенный `firmware.bin`, его
 SHA-256 и наш безопасный Python-скрипт, который вызывает `esptool`.
 
 ```powershell
-cd host_flash
+cd firmware
 py -m pip install --upgrade esptool
 py flash_esp01s.py --list-ports
 py flash_esp01s.py --port COM5 --erase-all
@@ -70,13 +70,13 @@ py flash_esp01s.py --port COM5 --erase-all --dry-run
 ```
 
 Подробная схема подключения, режим загрузчика и восстановление после проблем
-описаны в [`host_flash/README_RU.md`](host_flash/README_RU.md).
+описаны в [`firmware/README_RU.md`](firmware/README_RU.md).
 
-Последующие версии ставятся по Wi-Fi после запуска `update.sna` и перехода ESP
-в режим обновления на TCP-порту 8267:
+Последующие версии ставятся по Wi-Fi после запуска `firmware/update.sna` и
+перехода ESP в режим обновления на TCP-порту 8267:
 
 ```powershell
-python -u tools\esp_tool.py --net 192.168.1.102
+python -u tools\esp_tool.py --net 192.168.1.102 --bin firmware\firmware.bin
 ```
 
 Updater принимает только цельный бинарник, заранее объявленные размер и
